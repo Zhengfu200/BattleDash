@@ -1,0 +1,42 @@
+{
+    "geode": "6.1.0",
+    "gd": { "win": "2.2091" },
+    "id": "battledash.multiplayer",
+    "name": "BattleDash",
+    "version": "v0.14.1",
+    "developer": "BattleDash",
+    "description": "Duel with spinning swords and hold the high platform to score in a two-player LAN arena.",
+    "resources": {
+        "files": [
+            "resources/relay/battledash-relay-node.exe",
+            "resources/relay/NODE-LICENSE.txt",
+            "resources/relay/*.mjs"
+        ]
+    },
+    "settings": {
+        "enabled": {
+            "name": "Enable multiplayer",
+            "type": "bool",
+            "default": true
+        },
+        "server-address": {
+            "name": "Server IPv4 address",
+            "description": "Use 127.0.0.1 for a relay running on this computer.",
+            "type": "string",
+            "default": "127.0.0.1"
+        },
+        "server-port": {
+            "name": "Server UDP port",
+            "type": "int",
+            "default": 32145,
+            "min": 1,
+            "max": 65535
+        },
+        "room-code": {
+            "name": "Room code",
+            "description": "Enter the same case-sensitive code as your friends, then re-enter the level.",
+            "type": "string",
+            "default": "friends"
+        }
+    }
+}

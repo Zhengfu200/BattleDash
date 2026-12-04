@@ -1,0 +1,33 @@
+set(relay_node_version "24.18.0")
+set(relay_node_binary_sha "9a4eb5f1c29c6a2e93852ead46b999e284a6a5ca8bab4d4e241d587d025a52de")
+set(relay_node_license_sha "148eacf7863ef4329224a29398623077200a27194aa075569faf4a0a85566ca5")
+set(relay_resources "${CMAKE_CURRENT_SOURCE_DIR}/resources/relay")
+file(MAKE_DIRECTORY "${relay_resources}")
+
+function(battledash_fetch_resource url destination sha)
+    if(EXISTS "${destination}")
+        file(SHA256 "${destination}" actual_sha)
+        if(actual_sha STREQUAL sha)
+            return()
+        endif()
+    endif()
+    file(DOWNLOAD "${url}" "${destination}.download" EXPECTED_HASH "SHA256=${sha}" TLS_VERIFY ON
+        TIMEOUT 120 INACTIVITY_TIMEOUT 20)
+    file(RENAME "${destination}.download" "${destination}")
+endfunction()
+
+set(relay_node_binary "${relay_resources}/battledash-relay-node.exe")
+find_program(relay_installed_node NAMES node.exe)
+if(relay_installed_node AND NOT EXISTS "${relay_node_binary}")
+    file(SHA256 "${relay_installed_node}" actual_sha)
+    if(actual_sha STREQUAL relay_node_binary_sha)
+        file(COPY_FILE "${relay_installed_node}" "${relay_node_binary}")
+    endif()
+endif()
+battledash_fetch_resource("https://nodejs.org/dist/v${relay_node_version}/win-x64/node.exe"
+    "${relay_node_binary}" "${relay_node_binary_sha}")
+battledash_fetch_resource("https://raw.githubusercontent.com/nodejs/node/v${relay_node_version}/LICENSE"
+    "${relay_resources}/NODE-LICENSE.txt" "${relay_node_license_sha}")
+foreach(script relay arena-room arena-combat arena-control-point)
+    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/server/${script}.mjs" "${relay_resources}/${script}.mjs" COPYONLY)
+endforeach()

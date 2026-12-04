@@ -1,0 +1,1363 @@
+#include <Geode/Geode.hpp>
+#include <Geode/cocos/support/zip_support/ZipUtils.h>
+#include <Geode/cocos/robtop/mouse_dispatcher/CCMouseDispatcher.h>
+#include <Geode/binding/PauseLayer.hpp>
+#include <Geode/binding/PlatformToolbox.hpp>
+#include <Geode/modify/GJBaseGameLayer.hpp>
+#include <Geode/modify/MenuLayer.hpp>
+#include <Geode/modify/PlayLayer.hpp>
+#include <Geode/ui/Popup.hpp>
+#include <Geode/ui/TextInput.hpp>
+
+#include "ArenaAppearance.hpp"
+#include "ArenaHitEffects.hpp"
+#include "EmbeddedRelay.hpp"
+#include "RoomBrowser.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <iterator>
+#include <memory>
+#include <numbers>
+#include <optional>
+#include <utility>
+
+using namespace geode::prelude;
+
+namespace battledash {
+namespace {
+
+constexpr char ArenaSpawnKey[] = "battledash.multiplayer/arena-spawn";
+constexpr char ArenaMatchKey[] = "battledash.multiplayer/arena-match";
+constexpr int ArenaVersion = 10;
+bool openRoomBrowserOnReturn = false;
+constexpr int TileSize = 30;
+constexpr int SolidBlock = 1;
+constexpr int FloorY = 105;
+constexpr int CeilingY = 345;
+// PlayLayer adds three tiles of vertical padding when it loads Platformer objects.
+constexpr int WorldYOffset = 3 * TileSize;
+constexpr int LeftWall = 45;
+constexpr int RightWall = 615;
+constexpr float LeftSpawnX = 150.f;
+constexpr float RightSpawnX = 510.f;
+constexpr float SpawnY = FloorY + WorldYOffset + TileSize;
+constexpr float CameraCenterX = (LeftWall + RightWall) / 2.f - TileSize / 2.f;
+constexpr float CameraCenterY = (FloorY + CeilingY) / 2.f + WorldYOffset;
+constexpr int ApproachPlatformY = FloorY + 45;
+constexpr int ControlPlatformX = (LeftWall + RightWall) / 2;
+constexpr int ControlPlatformY = ApproachPlatformY + 45;
+// The relay checks Cube centers against these world-space edges in arena-control-point.mjs.
+constexpr float ControlHalfWidth = TileSize * 1.5f;
+constexpr float ControlBottom = ControlPlatformY + WorldYOffset + TileSize / 2.f;
+constexpr float ControlTop = 392.f;
+constexpr ccColor4F LeftColor{0.18f, 0.9f, 1.f, 1.f};
+constexpr ccColor4F RightColor{1.f, 0.58f, 0.21f, 1.f};
+constexpr ccColor4F Transparent{0.f, 0.f, 0.f, 0.f};
+
+ccColor4F tintedAlpha(ccColor4F color, float alpha) {
+    return {color.r * alpha, color.g * alpha, color.b * alpha, alpha};
+}
+
+CCPoint spawnPosition(SpawnSide side) {
+    return {side == SpawnSide::Left ? LeftSpawnX : RightSpawnX, SpawnY};
+}
+
+std::optional<SpawnSide> arenaSpawn(GJGameLevel* level) {
+    auto* value = level ? level->getUserObject(ArenaSpawnKey) : nullptr;
+    if (!value) {
+        return std::nullopt;
+    }
+    return static_cast<SpawnSide>(static_cast<CCInteger*>(value)->getValue());
+}
+
+class ArenaMatchBinding final : public CCObject {
+public:
+    explicit ArenaMatchBinding(std::shared_ptr<MatchClient> match) : match(std::move(match)) {}
+    std::shared_ptr<MatchClient> match;
+};
+
+std::shared_ptr<MatchClient> arenaMatch(GJGameLevel* level) {
+    auto* object = level ? level->getUserObject(ArenaMatchKey) : nullptr;
+    return object ? static_cast<ArenaMatchBinding*>(object)->match : nullptr;
+}
+
+GJGameLevel* makeArena(SpawnSide side, std::shared_ptr<MatchClient> match) {
+    auto* level = GJGameLevel::create();
+    if (!level) {
+        return nullptr;
+    }
+    level->m_levelName = "BattleDash Arena";
+    level->m_levelType = GJLevelType::Editor;
+    level->m_levelLength = GJGameLevel::getLengthKey(0, true);
+    level->m_levelVersion = ArenaVersion;
+    level->setUserObject(ArenaSpawnKey, CCInteger::create(static_cast<int>(side)));
+    if (match) {
+        auto* binding = new ArenaMatchBinding(std::move(match));
+        binding->autorelease();
+        level->setUserObject(ArenaMatchKey, binding);
+    }
+
+    // Level header: Cube, Platformer, with the first native background and ground.
+    std::string data = "kA2,0,kA6,1,kA7,1,kA17,1,kA22,1;";
+    int objects = 0;
+    auto const addTile = [&](int x, int y) {
+        fmt::format_to(std::back_inserter(data), "1,{},2,{},3,{};", SolidBlock, x, y);
+        ++objects;
+    };
+    for (int x = LeftWall; x <= RightWall; x += TileSize) {
+        addTile(x, FloorY);
+        addTile(x, CeilingY);
+    }
+    for (int y = FloorY + TileSize; y < CeilingY; y += TileSize) {
+        addTile(LeftWall, y);
+        addTile(RightWall, y);
+    }
+    // The two low steps and the upper middle platform are mirrored about x=330.
+    for (int x : {225, 255, 405, 435}) {
+        addTile(x, ApproachPlatformY);
+    }
+    for (int x : {ControlPlatformX - TileSize, ControlPlatformX, ControlPlatformX + TileSize}) {
+        addTile(x, ControlPlatformY);
+    }
+    level->setObjectCount(objects);
+    level->m_levelString = ZipUtils::compressString(data, false, 0, 0);
+    return level;
+}
+
+void addSpawnMarker(CCNode* parent, SpawnSide side, ccColor4F color) {
+    auto const position = spawnPosition(side);
+    auto* marker = CCDrawNode::create();
+    marker->setPosition({position.x, FloorY + WorldYOffset + TileSize / 2.f});
+    CCPoint pad[]{{-30.f, -4.f}, {30.f, -4.f}, {30.f, 2.f}, {-30.f, 2.f}};
+    marker->drawPolygon(pad, 4, color, 0.f, color);
+    parent->addChild(marker);
+}
+
+struct ControlPointView {
+    CCNode* board = nullptr;
+    CCLabelBMFont* left = nullptr;
+    CCLabelBMFont* right = nullptr;
+    ArenaScore displayed;
+
+    void init(CCNode* parent, int z, bool withScore) {
+        auto* root = CCNode::create();
+        root->setPosition({ControlPlatformX, ControlBottom});
+        parent->addChild(root, z);
+        auto* outline = CCDrawNode::create();
+        ccColor4F const gold{1.f, 0.83f, 0.32f, 0.9f};
+        float const height = ControlTop - ControlBottom;
+        CCPoint zone[]{{-ControlHalfWidth, 0.f}, {ControlHalfWidth, 0.f}, {ControlHalfWidth, height}, {-ControlHalfWidth, height}};
+        // CCDrawNode blends with premultiplied alpha.
+        outline->drawPolygon(zone, 4, {0.065f, 0.051f, 0.012f, 0.065f}, 0.8f, gold);
+        root->addChild(outline);
+
+        if (auto* star = CCSpriteFrameCache::sharedSpriteFrameCache()->spriteFrameByName("starAnim_005.png")) {
+            for (float x : {-ControlHalfWidth, ControlHalfWidth}) {
+                auto* marker = CCSprite::createWithSpriteFrame(star);
+                marker->setColor({255, 222, 105});
+                marker->setScale(0.85f);
+                marker->setPosition({x, height});
+                root->addChild(marker);
+            }
+        }
+        if (!withScore) return;
+
+        board = CCNode::create();
+        board->setPosition({0.f, height + 13.f});
+        root->addChild(board);
+        auto* panel = CCDrawNode::create();
+        CCPoint box[]{{-37.f, -9.f}, {37.f, -9.f}, {37.f, 9.f}, {-37.f, 9.f}};
+        panel->drawPolygon(box, 4, {0.035f, 0.075f, 0.15f, 0.95f}, 0.7f, gold);
+        board->addChild(panel);
+
+        left = addLabel("0", -19.f, {46, 230, 255});
+        addLabel("-", 0.f, {255, 250, 231});
+        right = addLabel("0", 19.f, {255, 148, 54});
+    }
+
+    CCLabelBMFont* addLabel(char const* text, float x, ccColor3B color) {
+        auto* label = CCLabelBMFont::create(text, "bigFont.fnt");
+        label->setPosition({x, 0.f});
+        label->setScale(0.46f);
+        label->setColor(color);
+        board->addChild(label);
+        return label;
+    }
+
+    void update(ArenaScore score, bool visible) {
+        if (!board) return;
+        board->setVisible(visible);
+        if (score == displayed) return;
+        left->setString(fmt::format("{}", score.left).c_str());
+        right->setString(fmt::format("{}", score.right).c_str());
+        displayed = score;
+    }
+};
+
+char const* roomError(RoomPhase phase) {
+    switch (phase) {
+        case RoomPhase::NoRoom: return "No room. Ask the host to create one.";
+        case RoomPhase::Full: return "There is already a two-player room.";
+        case RoomPhase::WrongArena: return "Both players need the same arena version.";
+        case RoomPhase::Closed: return "Room closed. Press Esc to exit.";
+        default: return "Relay unavailable. Check address and UDP port.";
+    }
+}
+
+char const* matchEndMessage(MatchClient const& match) {
+    switch (match.closeReason()) {
+        case RoomCloseReason::OpponentLeft: return "The opponent left the match.";
+        case RoomCloseReason::OpponentTimedOut: return "The opponent disconnected.";
+        case RoomCloseReason::LocalExpired: return "Your connection to the relay expired.";
+        default: return match.phase() == RoomPhase::Timeout ? "Lost connection to the relay." : "The room was closed.";
+    }
+}
+
+CCDrawNode* makeTeamMarker(SpawnSide side) {
+    auto* marker = CCDrawNode::create();
+    auto const tint = side == SpawnSide::Left ? LeftColor : RightColor;
+    marker->drawSegment({-9.f, 0.f}, {9.f, 0.f}, 2.5f, {0.035f, 0.075f, 0.15f, 1.f});
+    marker->drawSegment({-9.f, 0.f}, {9.f, 0.f}, 1.4f, tint);
+    marker->setVisible(false);
+    return marker;
+}
+
+void poseTeamMarker(CCDrawNode* marker, CCNode* cube) {
+    if (!marker) return;
+    bool const visible = cube && cube->isVisible();
+    marker->setVisible(visible);
+    if (visible) {
+        // Put the marker in front of the arena floor even when the Cube is grounded.
+        auto const world = cube->getParent()->convertToWorldSpace(cube->getPosition() + CCPoint{0.f, -22.f});
+        marker->setPosition(marker->getParent()->convertToNodeSpace(world));
+    }
+}
+
+CCDrawNode* makeSword() {
+    auto* sword = CCDrawNode::create();
+    ccColor4F const outline{0.13f, 0.21f, 0.32f, 1.f};
+    ccColor4F const gold{1.f, 0.73f, 0.30f, 1.f};
+    CCPoint blade[]{{32.f, -3.f}, {50.f, -3.f}, {57.f, 0.f}, {50.f, 3.f}, {32.f, 3.f}};
+    sword->drawPolygon(blade, 5, {0.69f, 0.88f, 1.f, 1.f}, 0.8f, outline);
+    sword->drawSegment({34.f, 1.f}, {50.f, 1.f}, 0.6f, {0.96f, 0.99f, 1.f, 1.f});
+    sword->drawSegment({22.f, 0.f}, {32.f, 0.f}, 1.8f, outline);
+    sword->drawSegment({31.f, -5.f}, {31.f, 5.f}, 1.6f, gold);
+    sword->drawDot({22.f, 0.f}, 2.f, gold);
+    sword->setVisible(false);
+    return sword;
+}
+
+void poseSword(CCDrawNode* sword, CCNode* avatar, SpawnSide side, float swing) {
+    if (!sword) return;
+    bool const visible = avatar && avatar->isVisible();
+    sword->setVisible(visible);
+    if (!visible) return;
+    sword->setPosition(avatar->getPosition());
+    sword->setRotation(side == SpawnSide::Left ? -360.f * swing : 180.f + 360.f * swing);
+}
+
+CCDrawNode* makeShieldRing() {
+    auto* ring = CCDrawNode::create();
+    ring->setVisible(false);
+    return ring;
+}
+
+void poseShieldRing(CCDrawNode* ring, CCNode* avatar, SpawnSide side, float secondsLeft) {
+    if (!ring) return;
+    bool const visible = secondsLeft > 0.f && avatar && avatar->isVisible();
+    ring->setVisible(visible);
+    if (!visible) return;
+
+    constexpr float duration = ShieldDurationMs / 1000.f;
+    float const opening = std::clamp((duration - secondsLeft) / 0.1f, 0.f, 1.f);
+    float const fade = std::min(1.f, secondsLeft / 0.1f);
+    float const eased = 1.f - (1.f - opening) * (1.f - opening);
+    float const radius = std::lerp(16.f, 24.f, eased);
+    auto const tint = side == SpawnSide::Left ? LeftColor : RightColor;
+    ring->setPosition(avatar->getPosition());
+    ring->clear();
+    ring->drawCircle({0.f, 0.f}, radius, tintedAlpha(tint, 0.10f * fade),
+        0.9f, tintedAlpha(tint, 0.93f * fade), 40);
+    if (opening < 1.f) {
+        ring->drawCircle({0.f, 0.f}, radius + 3.f * opening, Transparent, 0.6f,
+            tintedAlpha(tint, 0.55f * (1.f - opening)), 40);
+    }
+}
+
+struct FighterHud {
+    CCNode* root = nullptr;
+    SimplePlayer* icon = nullptr;
+    CCLabelBMFont* network = nullptr;
+    CCDrawNode* shield = nullptr;
+    int shieldSteps = -1;
+    std::array<CCDrawNode*, MaxHealth> segments{};
+    CubeAppearance appearance;
+    NetworkLink displayedNetwork;
+
+    void init(CCNode* parent, SpawnSide side, CubeAppearance const& avatar) {
+        bool const left = side == SpawnSide::Left;
+        float const sign = left ? 1.f : -1.f;
+        ccColor4F const color = left ? LeftColor : RightColor;
+        ccColor4F const background{0.035f, 0.075f, 0.15f, 0.92f};
+        root = CCNode::create();
+        parent->addChild(root, 99);
+        auto* backing = CCDrawNode::create();
+        float const start = left ? -13.f : -111.f;
+        float const end = left ? 111.f : 13.f;
+        CCPoint panel[]{{start, -14.f}, {end, -14.f}, {end, 14.f}, {start, 14.f}};
+        backing->drawPolygon(panel, 4, background, 0.7f, color);
+        root->addChild(backing);
+        CCPoint networkPanel[]{{start, -16.f}, {end, -16.f}, {end, -31.f}, {start, -31.f}};
+        backing->drawPolygon(networkPanel, 4, background, 0.5f, color);
+        network = CCLabelBMFont::create("-- ms  Unknown", "bigFont.fnt");
+        network->setPosition({(start + end) * 0.5f, -23.5f});
+        network->setScale(0.29f);
+        network->setColor({200, 209, 221});
+        root->addChild(network);
+        icon = SimplePlayer::create(stockCubeIcon(avatar.icon));
+        icon->setScale(0.64f);
+        root->addChild(icon);
+        appearance = avatar;
+        paintAvatar(icon, avatar);
+        for (std::size_t i = 0; i < segments.size(); ++i) {
+            auto* segment = CCDrawNode::create();
+            auto* track = CCDrawNode::create();
+            CCPoint shape[]{{-9.f, -5.f}, {9.f, -5.f}, {9.f, 5.f}, {-9.f, 5.f}};
+            track->drawPolygon(shape, 4, {0.16f, 0.22f, 0.31f, 1.f}, 0.f, background);
+            segment->drawPolygon(shape, 4, color, 0.f, color);
+            auto const x = sign * (28.f + 23.f * static_cast<float>(i));
+            track->setPosition({x, 0.f});
+            segment->setPosition({x, 0.f});
+            root->addChild(track);
+            root->addChild(segment);
+            segments[i] = segment;
+        }
+    }
+
+    void update(CCNode* parent, SpawnSide side, CCSize size, CubeAppearance const& avatar, std::uint32_t health) {
+        if (!root) init(parent, side, avatar);
+        root->setPosition({side == SpawnSide::Left ? 25.f : size.width - 25.f, size.height - 23.f});
+        if (appearance != avatar) {
+            paintAvatar(icon, avatar);
+            appearance = avatar;
+        }
+        for (std::size_t i = 0; i < segments.size(); ++i) segments[i]->setVisible(i < health);
+    }
+
+    void updateShield(SpawnSide side, float progress, bool visible) {
+        if (!root) return;
+        if (!visible) {
+            if (shield) shield->setVisible(false);
+            return;
+        }
+        if (!shield) {
+            shield = CCDrawNode::create();
+            shield->setPosition({side == SpawnSide::Left ? 125.f : -125.f, 0.f});
+            root->addChild(shield);
+        }
+        shield->setVisible(true);
+        constexpr int steps = 32;
+        int const filled = progress >= 1.f ? steps : static_cast<int>(progress * steps);
+        if (filled == shieldSteps) return;
+        shieldSteps = filled;
+        auto const team = side == SpawnSide::Left ? LeftColor : RightColor;
+        ccColor4F const background{0.035f, 0.075f, 0.15f, 0.95f};
+        ccColor4F const track{0.28f, 0.35f, 0.45f, 1.f};
+        CCPoint shape[]{{-4.6f, 3.9f}, {-4.f, -1.8f}, {0.f, -5.6f}, {4.f, -1.8f}, {4.6f, 3.9f}};
+
+        shield->clear();
+        shield->drawCircle({0.f, 0.f}, 10.2f, background, 0.65f, track, steps);
+        bool const ready = filled == steps;
+        shield->drawPolygon(shape, 5, ready ? team : ccColor4F{0.17f, 0.22f, 0.3f, 1.f},
+            0.55f, ready ? ccColor4F{0.92f, 1.f, 0.99f, 1.f} : track);
+        if (ready) {
+            shield->drawCircle({0.f, 0.f}, 10.2f, Transparent, 0.95f, team, steps);
+            return;
+        }
+
+        CCPoint last{0.f, 10.2f};
+        for (int i = 1; i <= filled; ++i) {
+            float const angle = 2.f * std::numbers::pi_v<float> * i / steps;
+            CCPoint const next{10.2f * std::sin(angle), 10.2f * std::cos(angle)};
+            shield->drawSegment(last, next, 0.75f, team);
+            last = next;
+        }
+    }
+
+    void updateNetwork(NetworkLink link) {
+        if (!network || displayedNetwork == link) return;
+        displayedNetwork = link;
+        char const* status = "Unknown";
+        ccColor3B color{200, 209, 221};
+        switch (link.status) {
+            case LinkStatus::Connected:
+                status = "Connected";
+                color = {157, 255, 144};
+                break;
+            case LinkStatus::Unstable:
+                status = "Unstable";
+                color = {255, 214, 110};
+                break;
+            case LinkStatus::Disconnected:
+                status = "Disconnected";
+                color = {255, 132, 115};
+                break;
+            case LinkStatus::Unknown:
+                break;
+        }
+        auto const text = link.rttMs ? fmt::format("{} ms  {}", link.rttMs, status) : fmt::format("-- ms  {}", status);
+        network->setString(text.c_str());
+        network->setColor(color);
+    }
+};
+
+// The global scheduler keeps the heartbeat alive when the PlayLayer is paused.
+class ArenaTicker final : public CCNode, public CCMouseDelegate {
+public:
+    ArenaTicker(std::function<void(float)> callback, std::function<void()> shield)
+        : m_callback(std::move(callback)), m_shield(std::move(shield)) {}
+    void update(float dt) override { m_callback(dt); }
+    bool rightClick(float, float) override {
+        m_shield();
+        return false;
+    }
+
+private:
+    std::function<void(float)> m_callback;
+    std::function<void()> m_shield;
+};
+
+void showRoomBrowser(char const* message = nullptr);
+
+CCScene* makeArenaScene(SpawnSide side, std::shared_ptr<MatchClient> match = nullptr) {
+    auto* level = makeArena(side, std::move(match));
+    return level ? PlayLayer::scene(level, false) : nullptr;
+}
+
+class ArenaLobbyPopup final : public Popup {
+public:
+    static ArenaLobbyPopup* create(std::shared_ptr<MatchClient> match) {
+        auto* popup = new ArenaLobbyPopup();
+        if (popup->init(std::move(match))) {
+            popup->autorelease();
+            return popup;
+        }
+        delete popup;
+        return nullptr;
+    }
+
+private:
+    bool init(std::shared_ptr<MatchClient> match) {
+        if (!Popup::init(338.f, 208.f)) return false;
+        m_match = std::move(match);
+        setTitle("BattleDash Ready Room");
+
+        bool const host = m_match->side() == SpawnSide::Left;
+        addLabel(host ? "Host (You)" : "Host", {87.f, 150.f}, 0.5f)->setColor({46, 230, 255});
+        addLabel(host ? "Guest" : "Guest (You)", {251.f, 150.f}, 0.5f)->setColor({255, 148, 48});
+        m_hostStatus = addLabel("", {87.f, 120.f}, 0.43f);
+        m_guestStatus = addLabel("", {251.f, 120.f}, 0.43f);
+        m_status = addLabel("", {169.f, 77.f}, 0.38f);
+        addButton("Leave", 81.f, menu_selector(ArenaLobbyPopup::onClose));
+        m_ready = addButton("Ready", 247.f, menu_selector(ArenaLobbyPopup::onReady));
+        m_cancel = addButton("Cancel Ready", 247.f, menu_selector(ArenaLobbyPopup::onCancelReady));
+        refresh();
+        scheduleUpdate();
+        return true;
+    }
+
+    CCLabelBMFont* addLabel(char const* text, CCPoint position, float scale) {
+        auto* label = CCLabelBMFont::create(text, "bigFont.fnt");
+        label->setPosition(position);
+        label->setScale(scale);
+        m_mainLayer->addChild(label);
+        return label;
+    }
+
+    CCMenuItemSpriteExtra* addButton(char const* text, float x, SEL_MenuHandler action) {
+        auto* button = CCMenuItemSpriteExtra::create(ButtonSprite::create(text, 0.50f), this, action);
+        button->setPosition({x, 32.f});
+        m_buttonMenu->addChild(button);
+        return button;
+    }
+
+    void onReady(CCObject*) {
+        m_match->setLobbyReady(true);
+        refresh();
+    }
+
+    void onCancelReady(CCObject*) {
+        m_match->setLobbyReady(false);
+        refresh();
+    }
+
+    void refresh() {
+        auto const& lobby = m_match->lobby();
+        auto const showSeat = [&](CCLabelBMFont* label, SpawnSide side) {
+            bool const ready = lobby.ready(side);
+            label->setString(!lobby.present(side) ? "Empty" : ready ? "Ready" : "Not Ready");
+            label->setColor(ready ? ccColor3B{152, 255, 111} : ccColor3B{255, 242, 223});
+        };
+        showSeat(m_hostStatus, SpawnSide::Left);
+        showSeat(m_guestStatus, SpawnSide::Right);
+        bool const requested = m_match->lobbyReadyRequested();
+        m_ready->setVisible(!requested);
+        m_ready->setEnabled(!requested);
+        m_cancel->setVisible(requested);
+        m_cancel->setEnabled(requested);
+        m_status->setString(lobby.ready(m_match->side()) != requested ? "Updating..." :
+            !lobby.present(SpawnSide::Right) ? "Waiting for a player..." : "Both players must be ready.");
+    }
+
+    void update(float) override {
+        m_match->tick();
+        auto const phase = m_match->phase();
+        if (isRoomError(phase)) {
+            returnToBrowser(phase == RoomPhase::Closed ? "Room closed." : roomError(phase));
+        } else if (phase == RoomPhase::Loading) {
+            if (auto* scene = makeArenaScene(m_match->side(), m_match)) {
+                m_match.reset();
+                dismiss();
+                geode::cocos::switchToScene(scene);
+            } else {
+                returnToBrowser("Could not open the arena.");
+            }
+        } else {
+            refresh();
+        }
+    }
+
+    void dismiss() {
+        unscheduleUpdate();
+        Popup::onClose(nullptr);
+    }
+
+    void returnToBrowser(char const* message) {
+        m_match->close();
+        m_match.reset();
+        dismiss();
+        showRoomBrowser(message);
+    }
+
+    void onClose(CCObject*) override { returnToBrowser(nullptr); }
+
+    std::shared_ptr<MatchClient> m_match;
+    CCLabelBMFont* m_hostStatus = nullptr;
+    CCLabelBMFont* m_guestStatus = nullptr;
+    CCLabelBMFont* m_status = nullptr;
+    CCMenuItemSpriteExtra* m_ready = nullptr;
+    CCMenuItemSpriteExtra* m_cancel = nullptr;
+};
+
+class ArenaPopup final : public Popup {
+public:
+    static ArenaPopup* create(char const* message = nullptr) {
+        auto* popup = new ArenaPopup();
+        if (popup->init(message)) {
+            popup->autorelease();
+            return popup;
+        }
+        delete popup;
+        return nullptr;
+    }
+
+private:
+    static constexpr std::size_t RoomsPerPage = 3;
+    static constexpr float RoomRowHeight = 24.f;
+    struct RoomRow {
+        CCDrawNode* background;
+        CCLabelBMFont* address;
+        CCLabelBMFont* status;
+        CCMenuItemSpriteExtra* join;
+    };
+
+    bool init(char const* message) {
+        if (!Popup::init(356.f, 242.f)) {
+            return false;
+        }
+        setTitle("BattleDash LAN Rooms");
+        auto const port = Mod::get()->getSettingValue<std::int64_t>("server-port");
+        if (port >= 1 && port <= 65535) m_port = static_cast<std::uint16_t>(port);
+        m_ip = TextInput::create(170.f, "Host IPv4");
+        m_ip->setFilter("0123456789.");
+        m_ip->setMaxCharCount(15);
+        m_ip->setString(Mod::get()->getSettingValue<std::string>("server-address"));
+        m_ip->setPosition({103.f, 194.f});
+        m_mainLayer->addChild(m_ip);
+
+        m_view = addButton("View IP", {231.f, 194.f}, menu_selector(ArenaPopup::onLookup), 0.47f);
+        m_refresh = addButton("Find LAN", {305.f, 194.f}, menu_selector(ArenaPopup::onDiscover), 0.47f);
+        for (std::size_t i = 0; i < RoomsPerPage; ++i) {
+            float const y = 157.f - static_cast<float>(i) * 28.f;
+            auto* background = CCDrawNode::create();
+            float const halfHeight = RoomRowHeight / 2.f;
+            CCPoint rect[]{{18.f, y - halfHeight}, {338.f, y - halfHeight},
+                {338.f, y + halfHeight}, {18.f, y + halfHeight}};
+            background->drawPolygon(rect, 4, {0.17f, 0.085f, 0.046f, 0.75f}, 0.f, {});
+            m_mainLayer->addChild(background);
+            auto* address = makeLabel("", {30.f, y}, 0.47f);
+            address->setAnchorPoint({0.f, 0.5f});
+            auto* state = makeLabel("", {165.f, y}, 0.39f);
+            state->setAnchorPoint({0.f, 0.5f});
+            auto* join = addButton("Join", {305.f, y}, menu_selector(ArenaPopup::onJoin), 0.38f);
+            // Fit the frame inside the row even while the press animation enlarges it.
+            join->m_scaleMultiplier = 1.1f;
+            float const pressedHeight = join->getContentSize().height * join->m_scaleMultiplier;
+            join->m_baseScale = std::min(1.f, (RoomRowHeight - 4.f) / pressedHeight);
+            join->setScale(join->m_baseScale);
+            join->setTag(static_cast<int>(i));
+            m_rows[i] = {background, address, state, join};
+        }
+        m_prev = addButton("<", {102.f, 72.f}, menu_selector(ArenaPopup::onPage), 0.36f);
+        m_next = addButton(">", {254.f, 72.f}, menu_selector(ArenaPopup::onPage), 0.36f);
+        m_prev->setTag(-1);
+        m_next->setTag(1);
+        m_roomHint = makeLabel("", {178.f, 72.f}, 0.40f);
+
+        m_host = addButton("Host LAN", {65.f, 24.f}, menu_selector(ArenaPopup::onHost), 0.48f);
+        m_left = addButton("Practice Left", {178.f, 24.f}, menu_selector(ArenaPopup::onPractice), 0.46f);
+        m_right = addButton("Practice Right", {291.f, 24.f}, menu_selector(ArenaPopup::onPractice), 0.46f);
+        m_left->setTag(static_cast<int>(SpawnSide::Left));
+        m_right->setTag(static_cast<int>(SpawnSide::Right));
+
+        m_status = makeLabel(message ? message : "", {178.f, 54.f}, 0.38f);
+        m_browser.open(m_port);
+        refreshRooms();
+        scheduleUpdate();
+        return true;
+    }
+
+    CCLabelBMFont* makeLabel(char const* text, CCPoint position, float scale) {
+        auto* label = CCLabelBMFont::create(text, "bigFont.fnt");
+        label->setPosition(position);
+        label->setScale(scale);
+        m_mainLayer->addChild(label);
+        return label;
+    }
+
+    CCMenuItemSpriteExtra* addButton(char const* title, CCPoint position, SEL_MenuHandler action, float scale = 0.52f) {
+        auto* button = CCMenuItemSpriteExtra::create(ButtonSprite::create(title, scale), this, action);
+        button->setPosition(position);
+        m_buttonMenu->addChild(button);
+        return button;
+    }
+
+    void setBusy(bool busy) {
+        m_ip->setEnabled(!busy);
+        m_host->setEnabled(!busy);
+        m_view->setEnabled(!busy);
+        m_refresh->setEnabled(!busy);
+        m_left->setEnabled(!busy);
+        m_right->setEnabled(!busy);
+        refreshRooms();
+    }
+
+    void refreshRooms() {
+        m_listings = m_browser.rooms();
+        auto const pages = std::max<std::size_t>(1, (m_listings.size() + RoomsPerPage - 1) / RoomsPerPage);
+        m_page = std::min(m_page, pages - 1);
+        for (std::size_t i = 0; i < RoomsPerPage; ++i) {
+            auto const index = m_page * RoomsPerPage + i;
+            auto const& row = m_rows[i];
+            bool const present = index < m_listings.size();
+            row.background->setVisible(present);
+            row.address->setVisible(present);
+            row.status->setVisible(present);
+            row.join->setVisible(false);
+            if (!present) continue;
+            auto const& room = m_listings[index];
+            bool const open = room.availability == RoomAvailability::Open;
+            bool const compatible = room.version == ArenaVersion;
+            row.address->setString(room.address.c_str());
+            auto const status = !compatible ? "Different version"
+                : open ? "1/2  Open" : room.availability == RoomAvailability::Full ? "2/2  Full" : "2/2  In match";
+            row.status->setString(status);
+            row.join->setVisible(open && compatible);
+            row.join->setEnabled(!m_match && !m_startingRelay);
+        }
+        m_prev->setVisible(pages > 1);
+        m_next->setVisible(pages > 1);
+        m_prev->setEnabled(!m_match && !m_startingRelay && m_page > 0);
+        m_next->setEnabled(!m_match && !m_startingRelay && m_page + 1 < pages);
+        m_roomHint->setPositionY(m_listings.empty() ? 127.f : 72.f);
+        if (pages > 1) {
+            m_roomHint->setString(fmt::format("Page {} / {}", m_page + 1, pages).c_str());
+        } else if (!m_listings.empty()) {
+            m_roomHint->setString("");
+        } else if (!m_browser.isOpen()) {
+            m_roomHint->setString("Room search unavailable.");
+        } else if (m_browser.status() == RoomSearchStatus::Searching) {
+            m_roomHint->setString(m_browser.isManual() ? "Checking relay..." : "Finding LAN rooms...");
+        } else if (m_browser.isManual()) {
+            m_roomHint->setString(m_browser.status() == RoomSearchStatus::Ready ? "Relay online. No room." : "No reply. Check IP and UDP port.");
+        } else {
+            m_roomHint->setString("No LAN rooms found. Try View IP.");
+        }
+    }
+
+    void connect(RoomRole role, std::string const& ip, std::uint64_t room = 0) {
+        auto session = std::make_shared<MatchClient>();
+        bool const ownsRelay = role == RoomRole::Host;
+        if (!session->open(ip, m_port, role, ArenaVersion, room, ownsRelay)) {
+            if (ownsRelay) stopEmbeddedRelay();
+            setBusy(false);
+            m_status->setString("Enter a valid IPv4 and UDP port.");
+            return;
+        }
+        m_match = std::move(session);
+        setBusy(true);
+        m_status->setString("Connecting to relay...");
+    }
+
+    EmbeddedRelayStatus startRelay() {
+        return startEmbeddedRelay(Mod::get()->getResourcesDir().native(), m_port);
+    }
+
+    void onHost(CCObject*) {
+        auto const status = startRelay();
+        if (status == EmbeddedRelayStatus::Failed) {
+            m_status->setString("Could not launch the built-in relay.");
+            return;
+        }
+        m_startingRelay = true;
+        m_relayStopping = status == EmbeddedRelayStatus::Stopping;
+        setBusy(true);
+        m_status->setString("Starting the built-in relay...");
+    }
+
+    void updateRelayStartup() {
+        auto const status = m_relayStopping ? startRelay() : pollEmbeddedRelay();
+        m_relayStopping = status == EmbeddedRelayStatus::Stopping;
+        if (m_relayStopping || status == EmbeddedRelayStatus::Starting) return;
+        m_startingRelay = false;
+        if (status == EmbeddedRelayStatus::Ready) {
+            connect(RoomRole::Host, "127.0.0.1");
+        } else {
+            stopEmbeddedRelay();
+            setBusy(false);
+            m_status->setString(status == EmbeddedRelayStatus::PortUnavailable
+                ? "UDP port unavailable. Check mod settings." : "Built-in relay did not start.");
+        }
+    }
+
+    void onJoin(CCObject* sender) {
+        auto const index = m_page * RoomsPerPage + static_cast<std::size_t>(sender->getTag());
+        if (m_match || m_startingRelay || index >= m_listings.size()) return;
+        auto const& room = m_listings[index];
+        if (room.availability == RoomAvailability::Open && room.version == ArenaVersion) {
+            connect(RoomRole::Guest, room.address, room.id);
+        }
+    }
+
+    void onLookup(CCObject*) {
+        if (!m_browser.isOpen() && !m_browser.open(m_port)) return;
+        if (!m_browser.lookup(m_ip->getString())) {
+            m_status->setString("Enter a valid host IPv4 address.");
+            return;
+        }
+        m_page = 0;
+        m_status->setString("");
+        refreshRooms();
+    }
+
+    void onDiscover(CCObject*) {
+        if (m_browser.isOpen()) m_browser.discover();
+        else m_browser.open(m_port);
+        m_page = 0;
+        m_status->setString("");
+        refreshRooms();
+    }
+
+    void onPage(CCObject* sender) {
+        if (sender->getTag() > 0) ++m_page;
+        else if (m_page > 0) --m_page;
+        refreshRooms();
+    }
+
+    void onPractice(CCObject* sender) {
+        if (auto* scene = makeArenaScene(static_cast<SpawnSide>(sender->getTag()))) {
+            onClose(nullptr);
+            geode::cocos::switchToScene(scene);
+        } else {
+            m_status->setString("Could not open the arena.");
+        }
+    }
+
+    void update(float dt) override {
+        m_browser.tick();
+        m_refreshDelay -= dt;
+        if (m_refreshDelay <= 0.f) {
+            refreshRooms();
+            m_refreshDelay = 0.2f;
+        }
+        if (m_startingRelay) updateRelayStartup();
+        if (!m_match) return;
+        m_match->tick();
+        auto const phase = m_match->phase();
+        if (isRoomError(phase)) {
+            m_match.reset();
+            setBusy(false);
+            m_status->setString(phase == RoomPhase::Closed ? "That room is no longer available." : roomError(phase));
+        } else if (phase == RoomPhase::Waiting) {
+            if (auto* lobby = ArenaLobbyPopup::create(m_match)) {
+                m_match.reset();
+                onClose(nullptr);
+                lobby->show();
+            } else {
+                m_match.reset();
+                setBusy(false);
+                m_status->setString("Could not open the ready room.");
+            }
+        }
+    }
+
+    void onClose(CCObject* sender) override {
+        unscheduleUpdate();
+        m_browser.close();
+        if (m_startingRelay) stopEmbeddedRelay();
+        if (m_match) m_match->close();
+        m_match.reset();
+        Popup::onClose(sender);
+    }
+
+    TextInput* m_ip = nullptr;
+    CCLabelBMFont* m_status = nullptr;
+    CCLabelBMFont* m_roomHint = nullptr;
+    CCMenuItemSpriteExtra* m_host = nullptr;
+    CCMenuItemSpriteExtra* m_view = nullptr;
+    CCMenuItemSpriteExtra* m_refresh = nullptr;
+    CCMenuItemSpriteExtra* m_left = nullptr;
+    CCMenuItemSpriteExtra* m_right = nullptr;
+    CCMenuItemSpriteExtra* m_prev = nullptr;
+    CCMenuItemSpriteExtra* m_next = nullptr;
+    std::array<RoomRow, RoomsPerPage> m_rows{};
+    std::vector<RoomListing> m_listings;
+    std::size_t m_page = 0;
+    std::uint16_t m_port = 0;
+    float m_refreshDelay = 0.f;
+    bool m_startingRelay = false;
+    bool m_relayStopping = false;
+    RoomBrowser m_browser;
+    std::shared_ptr<MatchClient> m_match;
+};
+
+void showRoomBrowser(char const* message) {
+    if (auto* popup = ArenaPopup::create(message)) popup->show();
+}
+
+class ArenaResultPopup final : public Popup {
+public:
+    static ArenaResultPopup* create(MatchClient const& match, std::function<void()> exit,
+        std::function<void()> again, std::function<void()> returnToRooms) {
+        auto* popup = new ArenaResultPopup();
+        if (popup->init(match, std::move(exit), std::move(again), std::move(returnToRooms))) {
+            popup->autorelease();
+            return popup;
+        }
+        delete popup;
+        return nullptr;
+    }
+
+    void show() override {
+        m_restoreHiddenCursor = CCEGLView::sharedOpenGLView()->getShouldHideCursor();
+        Popup::show();
+        PlatformToolbox::showCursor();
+    }
+
+    void refresh(MatchClient const& match) {
+        bool const closed = isRoomError(match.phase());
+        auto const peerBit = match.side() == SpawnSide::Left ? 2u : 1u;
+        bool const waiting = match.rematchRequested();
+        bool const peerReady = (match.round().rematchMask & peerBit) != 0;
+        m_exitButton->setEnabled(!closed);
+        m_exitButton->setVisible(!closed);
+        m_againButton->setVisible(!closed);
+        m_againButton->setEnabled(!closed && !waiting);
+        m_roomsButton->setVisible(closed);
+        m_roomsButton->setEnabled(closed);
+        m_escapeHint->setVisible(closed);
+        m_status->setString(closed ? matchEndMessage(match) : waiting ? "Waiting for opponent..." :
+            peerReady ? "Opponent is ready" : "");
+    }
+
+    void dismiss(bool resumeGame) {
+        m_buttonMenu->setTouchEnabled(false);
+        Popup::onClose(nullptr);
+        if (resumeGame && m_restoreHiddenCursor) PlatformToolbox::hideCursor();
+    }
+
+    void onClose(CCObject* sender) override {
+        if (m_roomsButton->isEnabled()) onBackToRooms(sender);
+    }
+
+private:
+    bool init(MatchClient const& match, std::function<void()> exit, std::function<void()> again,
+        std::function<void()> returnToRooms) {
+        if (!Popup::init(270.f, 145.f)) return false;
+        m_exit = std::move(exit);
+        m_again = std::move(again);
+        m_returnToRooms = std::move(returnToRooms);
+        auto const winner = match.round().winner;
+        setTitle(winner == RoundWinner::Left ? "Cyan wins!" : winner == RoundWinner::Right ? "Orange wins!" : "Match ended");
+        m_closeBtn->removeFromParent();
+        m_closeBtn = nullptr;
+
+        auto const score = match.score();
+        if (winner != RoundWinner::None) addLabel(fmt::format("{} - {}", score.left, score.right).c_str(), 89.f, 0.64f);
+        m_status = addLabel("", 64.f, 0.36f);
+        m_escapeHint = addLabel("Esc also returns to rooms", 10.f, 0.23f);
+        m_exitButton = addButton("Exit", 69.f, menu_selector(ArenaResultPopup::onExitRound));
+        m_againButton = addButton("Play Again", 196.f, menu_selector(ArenaResultPopup::onPlayAgain));
+        m_roomsButton = addButton("Back to Rooms", 135.f, menu_selector(ArenaResultPopup::onBackToRooms));
+        return true;
+    }
+
+    CCLabelBMFont* addLabel(char const* text, float y, float scale) {
+        auto* label = CCLabelBMFont::create(text, "bigFont.fnt");
+        label->setPosition({135.f, y});
+        label->setScale(scale);
+        m_mainLayer->addChild(label);
+        return label;
+    }
+
+    CCMenuItemSpriteExtra* addButton(char const* title, float x, SEL_MenuHandler action) {
+        auto* button = CCMenuItemSpriteExtra::create(ButtonSprite::create(title, 0.52f), this, action);
+        button->setPosition({x, 29.f});
+        m_buttonMenu->addChild(button);
+        return button;
+    }
+
+    void onExitRound(CCObject*) {
+        Ref<ArenaResultPopup> keepAlive(this);
+        m_exit();
+    }
+    void onPlayAgain(CCObject*) { m_again(); }
+    void onBackToRooms(CCObject*) {
+        Ref<ArenaResultPopup> keepAlive(this);
+        m_returnToRooms();
+    }
+
+    std::function<void()> m_exit;
+    std::function<void()> m_again;
+    std::function<void()> m_returnToRooms;
+    CCLabelBMFont* m_status = nullptr;
+    CCLabelBMFont* m_escapeHint = nullptr;
+    CCMenuItemSpriteExtra* m_exitButton = nullptr;
+    CCMenuItemSpriteExtra* m_againButton = nullptr;
+    CCMenuItemSpriteExtra* m_roomsButton = nullptr;
+    bool m_restoreHiddenCursor = false;
+};
+
+} // namespace
+} // namespace battledash
+
+class $modify(BattleDashArenaMenu, MenuLayer) {
+    bool init() {
+        if (!MenuLayer::init()) {
+            return false;
+        }
+        auto const window = CCDirector::get()->getWinSize();
+        auto* menu = CCMenu::create();
+        menu->setID("battledash-arena-menu"_spr);
+        menu->setPosition({window.width / 2.f, window.height * 0.29f});
+        auto* button = CCMenuItemSpriteExtra::create(ButtonSprite::create("BattleDash", 0.62f), this, menu_selector(BattleDashArenaMenu::onArena));
+        menu->addChild(button);
+        addChild(menu, 2);
+        if (std::exchange(battledash::openRoomBrowserOnReturn, false)) {
+            if (auto* popup = battledash::ArenaPopup::create()) {
+                popup->m_scene = this;
+                popup->show();
+            }
+        }
+        return true;
+    }
+
+    void onArena(CCObject*) {
+        battledash::showRoomBrowser();
+    }
+};
+
+class $modify(BattleDashArenaPlayLayer, PlayLayer) {
+    struct Fields {
+        std::optional<battledash::SpawnSide> spawn;
+        CCSize cameraWindow{0.f, 0.f};
+        std::shared_ptr<battledash::MatchClient> match;
+        Ref<battledash::ArenaTicker> ticker;
+        Ref<battledash::ArenaResultPopup> result;
+        Ref<SimplePlayer> remote;
+        battledash::CubeAppearance localAppearance;
+        battledash::CubeAppearance remoteAppearance;
+        CCDrawNode* localSword = nullptr;
+        CCDrawNode* remoteSword = nullptr;
+        CCDrawNode* localTeamMarker = nullptr;
+        CCDrawNode* remoteTeamMarker = nullptr;
+        CCDrawNode* localShield = nullptr;
+        CCDrawNode* remoteShield = nullptr;
+        battledash::FighterHud localHud;
+        battledash::FighterHud remoteHud;
+        battledash::ControlPointView controlPoint;
+        battledash::ArenaHitEffects hitEffects;
+        battledash::FighterState practiceFighter;
+        CCLabelBMFont* status = nullptr;
+        std::uint32_t round = 0;
+        std::uint32_t jump = 0;
+        std::uint32_t life = 0;
+        std::uint32_t peerLife = 0;
+        std::uint32_t localDeathEffect = 0;
+        bool ready = false;
+        bool playing = false;
+        bool grounded = false;
+        bool defeated = false;
+    };
+
+    bool init(GJGameLevel* level, bool dontCreateObjects) {
+        m_fields->spawn = battledash::arenaSpawn(level);
+        m_fields->match = battledash::arenaMatch(level);
+        if (!PlayLayer::init(level, dontCreateObjects)) {
+            return false;
+        }
+        if (auto const side = m_fields->spawn; side && m_player1) {
+            if (auto* parent = m_player1->getParent()) {
+                battledash::addSpawnMarker(parent, battledash::SpawnSide::Left, battledash::LeftColor);
+                battledash::addSpawnMarker(parent, battledash::SpawnSide::Right, battledash::RightColor);
+                m_fields->controlPoint.init(parent, m_player1->getZOrder() - 1, bool(m_fields->match));
+                m_fields->localSword = battledash::makeSword();
+                parent->addChild(m_fields->localSword, m_player1->getZOrder() + 1);
+                if (m_fields->match) {
+                    auto const otherSide = *side == battledash::SpawnSide::Left
+                        ? battledash::SpawnSide::Right : battledash::SpawnSide::Left;
+                    m_fields->remoteSword = battledash::makeSword();
+                    parent->addChild(m_fields->remoteSword, m_player1->getZOrder() + 1);
+                    m_fields->localShield = battledash::makeShieldRing();
+                    m_fields->remoteShield = battledash::makeShieldRing();
+                    parent->addChild(m_fields->localShield, m_player1->getZOrder() + 2);
+                    parent->addChild(m_fields->remoteShield, m_player1->getZOrder() + 2);
+                    m_fields->localTeamMarker = battledash::makeTeamMarker(*side);
+                    m_fields->remoteTeamMarker = battledash::makeTeamMarker(otherSide);
+                    addChild(m_fields->localTeamMarker, 98);
+                    addChild(m_fields->remoteTeamMarker, 98);
+                    m_fields->hitEffects.init(parent, m_player1->getZOrder() + 4);
+                }
+            }
+            log::debug("Arena v{}: {} spawn; platformer={}", battledash::ArenaVersion,
+                *side == battledash::SpawnSide::Left ? "left" : "right", m_isPlatformer);
+        }
+        if (m_fields->match) {
+            m_fields->round = m_fields->match->round().number;
+            auto* status = CCLabelBMFont::create("Loading both players...", "bigFont.fnt");
+            status->setScale(0.45f);
+            auto const size = CCDirector::get()->getWinSize();
+            status->setPosition({size.width * 0.5f, size.height - 24.f});
+            addChild(status, 100);
+            m_fields->status = status;
+        }
+        return true;
+    }
+
+    void onEnterTransitionDidFinish() {
+        PlayLayer::onEnterTransitionDidFinish();
+        if (m_fields->match && !m_fields->ticker) {
+            auto* ticker = new battledash::ArenaTicker([this](float dt) { updateMatch(dt); }, [this] {
+                if (!m_isPaused && m_fields->ready && !m_fields->defeated && m_player1 && !m_player1->m_isDead) {
+                    m_fields->match->requestShield();
+                }
+            });
+            ticker->autorelease();
+            m_fields->ticker = ticker;
+            CCDirector::get()->getScheduler()->scheduleUpdateForTarget(ticker, 0, false);
+            CCMouseDispatcher::get()->addDelegate(ticker);
+        }
+    }
+
+    void onExit() {
+        dismissResult();
+        if (m_fields->ticker) {
+            CCMouseDispatcher::get()->removeDelegate(m_fields->ticker);
+            CCDirector::get()->getScheduler()->unscheduleUpdateForTarget(m_fields->ticker);
+            m_fields->ticker = nullptr;
+        }
+        if (m_fields->match) m_fields->match->close();
+        PlayLayer::onExit();
+    }
+
+    void pauseGame(bool unfocused) {
+        if (m_fields->match && (unfocused || m_fields->result)) return;
+        PlayLayer::pauseGame(unfocused);
+    }
+
+    void startGame() {
+        PlayLayer::startGame();
+        if (auto const side = m_fields->spawn; side && m_player1) {
+            placeAtSpawn(*side);
+            m_fields->grounded = false;
+            m_fields->cameraWindow = CCSize{0.f, 0.f};
+            if (m_fields->match) {
+                m_player1->releaseAllButtons();
+                if (!m_fields->ready) {
+                    m_fields->localAppearance = battledash::readLocalAppearance(*m_player1);
+                    auto const deathEffect = GameManager::sharedState()->getPlayerDeathEffect();
+                    m_fields->localDeathEffect = deathEffect == 0 ? battledash::DefaultDeathEffect
+                                                                : static_cast<std::uint32_t>(deathEffect);
+                }
+                m_fields->ready = true;
+            }
+        }
+    }
+
+    void resetLevel() {
+        PlayLayer::resetLevel();
+        if (auto const side = m_fields->spawn; side && m_player1) {
+            placeAtSpawn(*side);
+            m_fields->grounded = false;
+            m_fields->cameraWindow = CCSize{0.f, 0.f};
+        }
+    }
+
+    void postUpdate(float dt) {
+        PlayLayer::postUpdate(dt);
+        if (!m_fields->spawn) {
+            return;
+        }
+        if (m_player1) observeJump();
+
+        auto const window = CCDirector::get()->getWinSize();
+        if (window.width == m_fields->cameraWindow.width && window.height == m_fields->cameraWindow.height) {
+            return;
+        }
+        constexpr float FrameWidth = 660.f;
+        constexpr float FrameHeight = 340.f;
+        auto const zoom = std::min(window.width / FrameWidth, window.height / FrameHeight);
+        updateZoom(zoom, 0.f, 0, 1.f, 0, 0);
+        updateStaticCameraPos({battledash::CameraCenterX, battledash::CameraCenterY}, true, true, false, 0.f, 0, 1.f);
+        if (m_attemptLabel) {
+            m_attemptLabel->setVisible(false);
+        }
+        m_fields->cameraWindow = window;
+    }
+
+    void placeAtSpawn(battledash::SpawnSide side) {
+        auto const position = battledash::spawnPosition(side);
+        // Platformer integrates this position separately from the sprite transform.
+        m_player1->m_position = position;
+        m_player1->setPosition(position);
+        m_player1->setLastPosition(position);
+    }
+
+    void observeJump() {
+        auto* fields = m_fields.self();
+        bool const grounded = m_player1->m_isOnGround;
+        // Use native takeoff so buffered/held jumps work and walking off a step stays unarmed.
+        bool const tookOff = fields->grounded && !grounded && m_player1->m_yVelocity > 0.0;
+        fields->grounded = grounded;
+        if (tookOff && !m_player1->m_isDead && !fields->defeated) {
+            if (fields->match) {
+                if (fields->match->canPlay()) ++fields->jump;
+            } else if (fields->practiceFighter.swingProgress() >= 1.f) {
+                fields->practiceFighter.swingEnd = std::chrono::steady_clock::now() +
+                    std::chrono::milliseconds(battledash::SwingDurationMs);
+            }
+        }
+        if (!fields->match) {
+            battledash::poseSword(fields->localSword, m_player1, *fields->spawn, fields->practiceFighter.swingProgress());
+        }
+    }
+
+    void applyFighter(battledash::FighterState const& fighter) {
+        auto* fields = m_fields.self();
+        if (!m_player1) return;
+        if (fighter.life != fields->life) {
+            fields->life = fighter.life;
+            restoreAtSpawn();
+        } else if (fighter.health == 0) {
+            if (!fields->defeated) m_player1->releaseAllButtons();
+            fields->defeated = true;
+            m_player1->setVisible(false);
+        }
+    }
+
+    void restoreAtSpawn() {
+        m_fields->defeated = false;
+        m_fields->grounded = false;
+        if (!m_player1) return;
+        m_player1->releaseAllButtons();
+        m_player1->m_yVelocity = 0.0;
+        m_player1->m_platformerXVelocity = 0.0;
+        m_player1->setRotation(0.f);
+        placeAtSpawn(*m_fields->spawn);
+        m_player1->setVisible(true);
+    }
+
+    void dismissResult(bool resumeGame = false) {
+        if (!m_fields->result) return;
+        m_fields->result->dismiss(resumeGame);
+        m_fields->result = nullptr;
+    }
+
+    void resumeArenaIfPaused() {
+        if (m_isPaused) {
+            auto* pause = getChildByType<PauseLayer>();
+            if (!pause && getParent()) pause = getParent()->getChildByType<PauseLayer>();
+            if (pause) pause->onResume(nullptr);
+            else PlayLayer::resume();
+        }
+    }
+
+    void prepareRound(std::uint32_t number) {
+        dismissResult(true);
+        resumeArenaIfPaused();
+        m_fields->round = number;
+        m_fields->jump = m_fields->life = m_fields->peerLife = 0;
+        m_fields->hitEffects.clear();
+        restoreAtSpawn();
+        if (m_fields->remote) m_fields->remote->setVisible(false);
+        m_fields->ready = m_player1 != nullptr;
+    }
+
+    void updateResult(battledash::MatchClient& match) {
+        bool const finished = match.phase() == battledash::RoomPhase::Finished;
+        if ((finished || battledash::isRoomError(match.phase())) && !m_fields->result) {
+            resumeArenaIfPaused();
+            auto* popup = battledash::ArenaResultPopup::create(match, [this] {
+                dismissResult();
+                PlayLayer::onQuit();
+            }, [this] {
+                m_fields->match->requestRematch();
+                m_fields->result->refresh(*m_fields->match);
+            }, [this] {
+                dismissResult();
+                battledash::openRoomBrowserOnReturn = true;
+                PlayLayer::onQuit();
+            });
+            if (popup) {
+                m_fields->result = popup;
+                popup->refresh(match);
+                popup->show();
+                if (finished) {
+                    auto const score = match.score();
+                    log::info("BattleDash round {} finished: {} - {}", match.round().number, score.left, score.right);
+                } else {
+                    log::info("BattleDash match ended: {}", battledash::matchEndMessage(match));
+                }
+            }
+        }
+        if (m_fields->result) m_fields->result->refresh(match);
+    }
+
+    void updateMatch(float dt) {
+        using battledash::AvatarState;
+        using battledash::RoomPhase;
+        auto* fields = m_fields.self();
+        auto& match = *fields->match;
+        auto const& localAppearance = fields->localAppearance;
+        AvatarState avatar;
+        if (m_player1 && fields->ready) {
+            auto const position = m_player1->getPosition();
+            avatar = {position.x, position.y, m_player1->getRotation(),
+                localAppearance.icon, localAppearance.primary, localAppearance.secondary,
+                m_player1->m_isDead || fields->defeated || !m_player1->isVisible() ? 0u : AvatarState::Visible};
+        }
+        match.tick(fields->ready ? fields->round : 0, avatar, fields->jump, fields->life,
+            localAppearance.glow, fields->localDeathEffect);
+        auto const phase = match.phase();
+        if (match.round().number != fields->round) prepareRound(match.round().number);
+        bool const playing = match.canPlay();
+        if (playing && !fields->playing) {
+            log::info("BattleDash LAN started on the {} side", *fields->spawn == battledash::SpawnSide::Left ? "left" : "right");
+        } else if (!playing && fields->playing && m_player1) {
+            m_player1->releaseAllButtons();
+        }
+        fields->playing = playing;
+        bool const roomError = battledash::isRoomError(phase);
+        bool const finished = phase == RoomPhase::Finished;
+        fields->controlPoint.update(match.score(), !roomError || fields->result);
+
+        auto const size = CCDirector::get()->getWinSize();
+        if (playing || finished) applyFighter(match.selfFighter());
+        updateResult(match);
+        fields->status->setPosition({size.width * 0.5f, size.height - 24.f});
+        fields->status->setVisible(!fields->result && (!playing || fields->defeated));
+        if (roomError) {
+            fields->status->setString(battledash::roomError(phase));
+        } else if (phase == RoomPhase::Countdown) {
+            auto const count = std::clamp(static_cast<int>(std::ceil(match.countdownSeconds())), 1, 3);
+            fields->status->setString(count == 3 ? "3" : count == 2 ? "2" : "1");
+        } else if (!playing) {
+            fields->status->setString("Loading both players...");
+        } else if (fields->defeated) {
+            fields->status->setString("Respawning...");
+        }
+        auto const ownSide = *fields->spawn;
+        auto const otherSide = ownSide == battledash::SpawnSide::Left ? battledash::SpawnSide::Right : battledash::SpawnSide::Left;
+        auto const peerLife = match.peerFighter().life;
+        auto const peerAppearance = match.peerAppearance();
+        updateRemote(match.peer(), peerAppearance, dt, peerLife != fields->peerLife);
+        fields->peerLife = peerLife;
+        std::array<battledash::ArenaHitEffects::FighterView, 2> fighters{};
+        fighters[static_cast<std::size_t>(ownSide)] = {m_player1, fields->life, localAppearance};
+        fighters[static_cast<std::size_t>(otherSide)] = {fields->remote, peerLife, peerAppearance};
+        if (roomError) fields->hitEffects.clear();
+        else fields->hitEffects.update(match.hits(), fighters);
+        battledash::poseSword(fields->localSword, m_player1, ownSide, match.selfFighter().swingProgress());
+        battledash::poseSword(fields->remoteSword, fields->remote, otherSide, match.peerFighter().swingProgress());
+        battledash::poseShieldRing(fields->localShield, m_player1, ownSide,
+            playing && !fields->defeated ? match.selfFighter().shieldSecondsLeft() : 0.f);
+        battledash::poseShieldRing(fields->remoteShield, fields->remote, otherSide,
+            playing ? match.peerFighter().shieldSecondsLeft() : 0.f);
+        battledash::poseTeamMarker(fields->localTeamMarker, roomError ? nullptr : m_player1);
+        battledash::poseTeamMarker(fields->remoteTeamMarker, fields->remote);
+        bool const showHealth = phase == RoomPhase::Countdown || playing || finished;
+        if (showHealth) {
+            fields->localHud.update(this, ownSide, size, localAppearance, match.selfFighter().health);
+            fields->remoteHud.update(this, otherSide, size, peerAppearance, match.peerFighter().health);
+        }
+        fields->localHud.updateShield(ownSide, match.shieldCooldownProgress(), playing || phase == RoomPhase::Countdown);
+        fields->localHud.updateNetwork(match.networkFor(ownSide));
+        fields->remoteHud.updateNetwork(match.networkFor(otherSide));
+        if (fields->localHud.root) fields->localHud.root->setVisible(showHealth || fields->result);
+        if (fields->remoteHud.root) fields->remoteHud.root->setVisible(showHealth || fields->result);
+    }
+
+    void updateRemote(battledash::AvatarState const& avatar, battledash::CubeAppearance const& appearance, float dt, bool respawned) {
+        auto* fields = m_fields.self();
+        auto* parent = m_player1 ? m_player1->getParent() : nullptr;
+        if (!parent || !(avatar.flags & battledash::AvatarState::Visible)) {
+            if (fields->remote) fields->remote->setVisible(false);
+            return;
+        }
+
+        bool const created = !fields->remote;
+        if (created) {
+            fields->remote = SimplePlayer::create(battledash::stockCubeIcon(appearance.icon));
+            if (!fields->remote) return;
+            parent->addChild(fields->remote, m_player1->getZOrder());
+        }
+        auto& remote = fields->remote;
+        if (created || fields->remoteAppearance != appearance) {
+            battledash::paintAvatar(remote, appearance);
+            fields->remoteAppearance = appearance;
+        }
+
+        auto const current = remote->getPosition();
+        bool const snap = created || respawned || !remote->isVisible() || std::hypot(avatar.x - current.x, avatar.y - current.y) > 150.f;
+        auto const blend = snap ? 1.f : 1.f - std::exp(-18.f * std::clamp(dt, 0.f, 0.1f));
+        remote->setPosition({current.x + (avatar.x - current.x) * blend, current.y + (avatar.y - current.y) * blend});
+        auto const angle = remote->getRotation();
+        remote->setRotation(snap ? avatar.rotation : angle + std::remainder(avatar.rotation - angle, 360.f) * blend);
+        remote->setVisible(true);
+    }
+};
+
+class $modify(BattleDashArenaInput, GJBaseGameLayer) {
+    void handleButton(bool down, int button, bool isPlayer1) {
+        if (down) {
+            auto* play = PlayLayer::get();
+            if (static_cast<GJBaseGameLayer*>(play) == static_cast<GJBaseGameLayer*>(this)) {
+                if (auto match = battledash::arenaMatch(play->m_level);
+                    match && (!match->canPlay() || match->selfFighter().health == 0)) return;
+            }
+        }
+        GJBaseGameLayer::handleButton(down, button, isPlayer1);
+    }
+};

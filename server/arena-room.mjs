@@ -1,0 +1,352 @@
+import { randomBytes } from 'node:crypto';
+import { acceptCombatInput, advanceCombat, combatAvatar, createCombat, shieldCooldownRemaining,
+    shieldRemaining, swingRemaining } from './arena-combat.mjs';
+import { advanceControlPoint, createControlPoint } from './arena-control-point.mjs';
+
+const magic = 0x32304442; // BD02, little endian.
+const roomQueryMagic = 0x51524442; // BDRQ
+const roomStatusMagic = 0x53524442; // BDRS
+const roomQuerySize = 16;
+const roomStatusSize = 32;
+const listing = { empty: 0, open: 1, full: 2, inMatch: 3 };
+const packetSize = 64;
+const combatPacketSize = 88;
+const controlPointPacketSize = 96;
+const roundPacketSize = 112;
+const hitOffset = 112;
+const hitSize = 20;
+const hitsPerReply = 4;
+const hitHistoryLimit = 32;
+const hitPacketSize = hitOffset + hitSize * hitsPerReply;
+const glowOffset = hitPacketSize;
+const appearancePacketSize = glowOffset + 8;
+const deathHitSize = hitSize + 4;
+const deathGlowOffset = hitOffset + deathHitSize * hitsPerReply;
+const deathEffectOffset = deathGlowOffset + 4;
+const deathPacketSize = deathEffectOffset + 4;
+const lobbyPacketSize = deathPacketSize + 8;
+const networkPacketSize = lobbyPacketSize + 16;
+const shieldPacketSize = networkPacketSize + 16;
+const shieldOffset = networkPacketSize;
+const networkRttOffset = lobbyPacketSize;
+const peerSilenceOffset = networkRttOffset + 4;
+const closeReasonOffset = peerSilenceOffset + 4;
+const maxRttMs = 5000;
+const lobbyEpochOffset = 104;
+const lobbyAckEpochOffset = 108;
+const lobbyPresenceOffset = deathPacketSize;
+const lobbyReadyOffset = deathPacketSize + 4;
+const glowMask = 0x01ffffff;
+const lastStockDeathEffect = 20;
+const avatarOffset = 36;
+const countdownMs = 3000;
+const staleAfterMs = 6500;
+const hostRole = 1;
+const guestRole = 2;
+const ready = 1;
+const leave = 2;
+const connectionLost = 3;
+const closeReason = { none: 0, opponentLeft: 1, opponentTimedOut: 2, localExpired: 3 };
+const winScore = 10;
+const phase = { waiting: 1, loading: 2, countdown: 3, playing: 4, noRoom: 5, full: 6, wrongArena: 7, closed: 8, finished: 10 };
+const invisible = Buffer.alloc(packetSize - avatarOffset);
+invisible.writeUInt32LE(1, 12);
+
+function inLobby(room) {
+    return room.lobby && !room.lobby.started;
+}
+
+function validAvatar(packet) {
+    const icon = packet.readUInt32LE(48);
+    return Math.abs(packet.readFloatLE(36)) <= 10000 && Math.abs(packet.readFloatLE(40)) <= 10000 &&
+        Math.abs(packet.readFloatLE(44)) <= 1e7 && icon >= 1 && icon <= 1000 && packet.readUInt32LE(60) <= 1;
+}
+
+function startHitHistory() {
+    return { nextId: 1, events: [] };
+}
+
+function recordHit(history, hit) {
+    history.events.push({ id: history.nextId++, ...hit });
+    if (history.events.length > hitHistoryLimit) history.events.shift();
+}
+
+function startNextRound(room) {
+    room.round = { number: (room.round.number + 1) >>> 0 || 1, winner: 0, rematchMask: 0 };
+    room.startAt = null;
+    room.combat = createCombat();
+    room.point = createControlPoint();
+    if (room.hits) room.hits = startHitHistory();
+    for (const player of room.players) {
+        player.loaded = false;
+        player.avatar = invisible;
+        player.glow = 0;
+        player.deathEffect = 0;
+        player.hitAck = 0;
+    }
+}
+
+// A relay hosts one arena match. Match admission and the start time are owned here.
+export function createArenaRoom(socket, isNewer, { localHostOnly = false } = {}) {
+    let room;
+    const retired = new Map();
+
+    function retire(member, now, reason = closeReason.none) {
+        retired.set(member.session, { id: room.id, until: now + staleAfterMs, reason });
+    }
+
+    function endRoom(now, departedSide, timedOut) {
+        for (const [side, member] of room.players.entries()) {
+            if (!member) continue;
+            const reason = side === departedSide ? (timedOut ? closeReason.localExpired : closeReason.none)
+                : timedOut ? closeReason.opponentTimedOut : closeReason.opponentLeft;
+            retire(member, now, reason);
+        }
+        room = undefined;
+    }
+
+    function removeGuest(now) {
+        retire(room.players[1], now);
+        room.players[1] = null;
+        room.players[0].lobbyReady = false;
+        // A ready packet for the previous opponent cannot apply to the new roster.
+        room.lobby.epoch = (room.lobby.epoch + 1) >>> 0 || 1;
+    }
+
+    function isPresent(member, now) {
+        return member && now - member.lastSeen < staleAfterMs;
+    }
+
+    function expire(now) {
+        if (room) {
+            const [host, guest] = room.players;
+            if (!isPresent(host, now)) endRoom(now, 0, true);
+            else if (guest && !isPresent(guest, now)) {
+                if (inLobby(room)) removeGuest(now);
+                else endRoom(now, 1, true);
+            }
+        }
+        for (const [session, old] of retired) {
+            if (old.until <= now) retired.delete(session);
+        }
+        while (retired.size > 64) retired.delete(retired.keys().next().value);
+    }
+
+    function handle(packet, sender, now) {
+        if (packet.length === roomQuerySize && packet.readUInt32LE(0) === roomQueryMagic) {
+            const response = Buffer.alloc(roomStatusSize);
+            packet.copy(response, 4, 4);
+            response.writeUInt32LE(roomStatusMagic, 0);
+            if (room && isPresent(room.players[0], now) &&
+                (inLobby(room) || !room.players[1] || isPresent(room.players[1], now))) {
+                response.writeBigUInt64LE(room.id, 16);
+                response.writeUInt32LE(room.version, 24);
+                const status = !isPresent(room.players[1], now) ? listing.open
+                    : inLobby(room) || (!room.lobby && room.startAt === null && (room.round?.number ?? 1) === 1)
+                        ? listing.full : listing.inMatch;
+                response.writeUInt32LE(status, 28);
+            }
+            socket.send(response, sender.port, sender.address, () => {});
+            return true;
+        }
+        const withShield = packet.length === shieldPacketSize;
+        const withNetwork = withShield || packet.length === networkPacketSize;
+        const withLobby = withNetwork || packet.length === lobbyPacketSize;
+        const withDeathEffects = withLobby || packet.length === deathPacketSize;
+        const withAppearance = withDeathEffects || packet.length === appearancePacketSize;
+        const packetGlowOffset = withDeathEffects ? deathGlowOffset : glowOffset;
+        const withHits = withAppearance || packet.length === hitPacketSize;
+        const withRounds = withHits || packet.length === roundPacketSize;
+        const withControlPoint = withRounds || packet.length === controlPointPacketSize;
+        const withCombat = withControlPoint || packet.length === combatPacketSize;
+        if ((!withCombat && packet.length !== packetSize) || packet.readUInt32LE(0) !== magic) return false;
+        const sequence = packet.readUInt32LE(4);
+        const session = packet.readBigUInt64LE(8);
+        const knownRoom = packet.readBigUInt64LE(16);
+        const version = packet.readUInt32LE(24);
+        const role = packet.readUInt32LE(28);
+        const flags = packet.readUInt32LE(32);
+        const wantsReady = withLobby ? packet.readUInt32LE(lobbyReadyOffset) : 0;
+        if (localHostOnly && role === hostRole && sender.address !== '127.0.0.1') return true;
+        if (!session || !version || (role !== hostRole && role !== guestRole) ||
+            flags > (withNetwork ? connectionLost : leave) ||
+            wantsReady > 1 || !validAvatar(packet)) return true;
+
+        expire(now);
+        const side = role === hostRole ? 0 : 1;
+        const endpoint = `${sender.address}:${sender.port}`;
+        function reply(status, id, match = null, delay = 0, peer = invisible, peerGlow = 0) {
+            const response = Buffer.alloc(packet.length);
+            response.writeUInt32LE(magic, 0);
+            response.writeUInt32LE(sequence, 4);
+            response.writeBigUInt64LE(session, 8);
+            response.writeBigUInt64LE(id, 16);
+            response.writeUInt32LE(status, 24);
+            response.writeUInt32LE(side, 28);
+            response.writeUInt32LE(delay, 32);
+            peer.copy(response, avatarOffset);
+            if (match?.combat) {
+                const { fighters } = match.combat;
+                const self = fighters[side];
+                const opponent = fighters[1 - side];
+                response.writeUInt32LE(self.hp, 64);
+                response.writeUInt32LE(opponent.hp, 68);
+                response.writeUInt32LE(self.life, 72);
+                if (status !== phase.finished) {
+                    response.writeUInt32LE(swingRemaining(self, now), 76);
+                    response.writeUInt32LE(swingRemaining(opponent, now), 80);
+                }
+                response.writeUInt32LE(opponent.life, 84);
+                if (withShield) {
+                    if (status === phase.playing) {
+                        response.writeUInt32LE(shieldRemaining(self, now), shieldOffset);
+                        response.writeUInt32LE(shieldRemaining(opponent, now), shieldOffset + 4);
+                        response.writeUInt32LE(shieldCooldownRemaining(self, now), shieldOffset + 8);
+                    }
+                    response.writeUInt32LE(self.lastShieldRequest, shieldOffset + 12);
+                }
+            }
+            if (match?.point) {
+                response.writeUInt32LE(match.point.scores[0], 88);
+                response.writeUInt32LE(match.point.scores[1], 92);
+            }
+            if (match?.round) {
+                response.writeUInt32LE(match.round.number, 96);
+                response.writeUInt32LE(match.round.winner, 100);
+                response.writeUInt32LE(match.round.rematchMask, 104);
+            }
+            if (match?.hits) {
+                const ack = match.players[side].hitAck;
+                const pending = match.hits.events.filter(hit => hit.id > ack).slice(0, hitsPerReply);
+                for (const [i, hit] of pending.entries()) {
+                    const offset = hitOffset + i * (withDeathEffects ? deathHitSize : hitSize);
+                    response.writeUInt32LE(hit.id, offset);
+                    response.writeFloatLE(hit.x, offset + 4);
+                    response.writeFloatLE(hit.y, offset + 8);
+                    response.writeUInt32LE(hit.victim | (hit.lethal ? 2 : 0) | (hit.blocked ? 4 : 0), offset + 12);
+                    response.writeUInt32LE(hit.life, offset + 16);
+                    if (withDeathEffects) response.writeUInt32LE(hit.deathEffect, offset + 20);
+                }
+            }
+            if (withAppearance) response.writeUInt32LE(peerGlow, packetGlowOffset);
+            if (match?.lobby) {
+                const [host, guest] = match.players;
+                response.writeUInt32LE(match.lobby.epoch, lobbyAckEpochOffset);
+                response.writeUInt32LE(guest ? 3 : 1, lobbyPresenceOffset);
+                response.writeUInt32LE((host.lobbyReady ? 1 : 0) | (guest?.lobbyReady ? 2 : 0), lobbyReadyOffset);
+            }
+            if (withNetwork) {
+                const opponent = match?.players[1 - side];
+                response.writeUInt32LE(opponent?.rttMs ?? 0, networkRttOffset);
+                response.writeUInt32LE(opponent ? Math.ceil(now - opponent.lastSeen) : staleAfterMs, peerSilenceOffset);
+                if (status === phase.closed) {
+                    response.writeUInt32LE(retired.get(session)?.reason ?? closeReason.none, closeReasonOffset);
+                }
+            }
+            socket.send(response, sender.port, sender.address, () => {});
+        }
+
+        const previous = room?.players[side];
+        const currentMember = previous?.session === session && previous.endpoint === endpoint;
+        if (flags === leave || flags === connectionLost) {
+            if (currentMember && (!knownRoom || knownRoom === room.id) && isNewer(sequence, previous.sequence)) {
+                if (side === 1 && inLobby(room)) removeGuest(now);
+                else endRoom(now, side, flags === connectionLost);
+            }
+            return true;
+        }
+        if (retired.has(session) || (knownRoom && knownRoom !== room?.id)) {
+            reply(phase.closed, knownRoom || retired.get(session).id);
+            return true;
+        }
+        if (!room) {
+            if (role === guestRole) {
+                reply(phase.noRoom, 0n);
+                return true;
+            }
+            room = {
+                id: randomBytes(8).readBigUInt64LE() | 1n,
+                version, wireSize: packet.length, players: [null, null], startAt: null,
+                combat: withCombat ? createCombat() : null,
+                point: withControlPoint ? createControlPoint() : null,
+                round: withRounds ? { number: 1, winner: 0, rematchMask: 0 } : null,
+                hits: withHits ? startHitHistory() : null,
+                lobby: withLobby ? { epoch: 1, started: false } : null,
+            };
+        }
+        if (room.version !== version || room.wireSize !== packet.length) {
+            reply(phase.wrongArena, knownRoom);
+            return true;
+        }
+        if (previous && !currentMember) {
+            reply(phase.full, knownRoom);
+            return true;
+        }
+        if (currentMember && !isNewer(sequence, previous.sequence)) return true;
+
+        const member = previous ?? {
+            session, endpoint, loaded: false, lobbyReady: false, avatar: invisible, hitAck: 0, glow: 0, deathEffect: 0,
+        };
+        member.sequence = sequence;
+        member.lastSeen = now;
+        if (withNetwork) {
+            const rttMs = packet.readUInt32LE(networkRttOffset);
+            if (rttMs > 0 && rttMs <= maxRttMs) member.rttMs = rttMs;
+        }
+        room.players[side] = member;
+        const peer = room.players[1 - side];
+        if (inLobby(room)) {
+            if (knownRoom === room.id && packet.readUInt32LE(lobbyEpochOffset) === room.lobby.epoch) {
+                member.lobbyReady = wantsReady === 1;
+            }
+            room.lobby.started = member.lobbyReady && !!peer?.lobbyReady;
+            // Arena loading is acknowledged separately, after both players have entered the level.
+            reply(room.lobby.started ? phase.loading : phase.waiting, room.id, room);
+            return true;
+        }
+        const requestRound = withRounds ? packet.readUInt32LE(96) : null;
+        const roundMatches = !room.round || requestRound === room.round.number;
+        if (room.hits && roundMatches && knownRoom === room.id) {
+            const ack = packet.readUInt32LE(108);
+            if (ack > member.hitAck && ack < room.hits.nextId) member.hitAck = ack;
+        }
+        if (roundMatches && room.round?.winner && knownRoom === room.id && packet.readUInt32LE(100) === 1) {
+            room.round.rematchMask |= 1 << side;
+            if (room.round.rematchMask === 3) startNextRound(room);
+        } else if (roundMatches && !room.round?.winner) {
+            member.loaded = knownRoom === room.id && flags === ready;
+            member.avatar = member.loaded ? packet.subarray(avatarOffset, avatarOffset + invisible.length) : invisible;
+            const glow = withAppearance && member.loaded ? packet.readUInt32LE(packetGlowOffset) : 0;
+            member.glow = glow <= glowMask ? glow : 0;
+            const deathEffect = withDeathEffects && member.loaded ? packet.readUInt32LE(deathEffectOffset) : 0;
+            member.deathEffect = deathEffect <= lastStockDeathEffect ? deathEffect : 0;
+        }
+        if (member.loaded && peer?.loaded && room.startAt === null) room.startAt = now + countdownMs;
+
+        const remaining = room.startAt === null ? 0 : Math.max(0, Math.ceil(room.startAt - now));
+        let status = peer ? phase.loading : phase.waiting;
+        if (room.startAt !== null) status = remaining ? phase.countdown : phase.playing;
+        let peerAvatar = peer?.loaded ? peer.avatar : invisible;
+        if (room.combat) {
+            const { fighters } = room.combat;
+            if (!room.round?.winner && (!room.round || requestRound === room.round.number)) {
+                const shieldRequest = withShield ? packet.readUInt32LE(shieldOffset) : 0;
+                acceptCombatInput(fighters[side], packet, member.loaded, status === phase.playing, now, isNewer, shieldRequest);
+                if (status === phase.playing) {
+                    advanceCombat(room.combat, now, room.hits ? hit => {
+                        const deathEffect = hit.lethal ? room.players[hit.victim].deathEffect : 0;
+                        recordHit(room.hits, { ...hit, deathEffect });
+                    } : undefined);
+                    if (room.point) advanceControlPoint(room.point, fighters, now);
+                    if (room.round) room.round.winner = room.point.scores.findIndex(score => score >= winScore) + 1;
+                }
+            }
+            if (peer?.loaded) peerAvatar = combatAvatar(fighters[1 - side], peerAvatar);
+        }
+        if (room.round?.winner) status = phase.finished;
+        reply(status, room.id, room, remaining, peerAvatar, peer?.loaded ? peer.glow : 0);
+        return true;
+    }
+
+    return { handle, expire };
+}
