@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { bundledArenaSpawns, createArenaRoom } from './arena-room.mjs';
-import { acceptCombatInput, advanceCombat, createCombat, shieldCooldownRemaining, shieldRemaining } from './arena-combat.mjs';
+import { acceptCombatInput, advanceCombat, arenaSkill, createCombat, grantSkills, shieldCooldownRemaining, shieldRemaining } from './arena-combat.mjs';
 
 const magic = 0x32304442;
 const host = { session: 1n, port: 20001, role: 1 };
@@ -10,13 +10,13 @@ const lobbyRules = { version: 8, combat: true, point: true, rounds: true, deathE
 const networkRules = { ...lobbyRules, version: 9, network: true };
 const shieldRules = { ...networkRules, version: 10, shield: true, effects: true };
 
-function fixture() {
+function fixture(options) {
     let reply;
     const socket = { send: packet => { reply = packet; } };
     const arena = createArenaRoom(socket, (sequence, previous) => {
         const delta = (sequence - previous) >>> 0;
         return delta !== 0 && delta < 0x80000000;
-    });
+    }, options);
     const send = (player, seq, now, {
         room = 0n, flags = 0, version = 1, x = 0, y = 0, combat = false, point = false, rounds = false,
         jump = 0, life = 0, round = 1, rematch = 0, effects = false, hitAck = 0,
@@ -100,6 +100,13 @@ function fixture() {
         if (shield) result.shield = {
             self: reply.readUInt32LE(240), peer: reply.readUInt32LE(244), cooldown: reply.readUInt32LE(248), ack: reply.readUInt32LE(252),
         };
+        if (map && version >= 21) {
+            const decode = offset => {
+                const word = reply.readUInt32LE(offset);
+                return version >= 22 ? [word & 15, word >>> 4] : [word & 7, word >>> 3];
+            };
+            result.skills = { self: decode(212), peer: decode(236), refresh: reply.readUInt32LE(260) };
+        }
         if (map) result.map = reply.readUInt32LE(256);
         return result;
     };
@@ -163,7 +170,7 @@ function shieldFight() {
         }
         advanceCombat(combat, now, hit => events.push(hit));
     }
-    return { left, right, events, frame };
+    return { combat, left, right, events, frame };
 }
 
 test('one shield consumes one swing and starts the same cooldown even if another request arrives early', () => {
@@ -171,7 +178,7 @@ test('one shield consumes one swing and starts the same cooldown even if another
     frame(0, { left: { jump: 1 }, right: { shield: 1 } });
     assert.equal(events[0].blocked, true);
     assert.equal(right.hp, 4);
-    assert.equal(left.hitThisSwing, true);
+    assert.equal(left.hitBladeMask, 1);
     assert.equal(shieldRemaining(right, 0), 0);
     assert.equal(shieldCooldownRemaining(right, 0), 2500);
     frame(10, { right: { shield: 1 } });
@@ -249,8 +256,8 @@ test('both arena replies carry one shared block event while only the owner recei
     assert.deepEqual(acked.hits, []);
 });
 
-function startNetworkMatch(rules = networkRules, mapId = 0) {
-    const send = fixture();
+function startNetworkMatch(rules = networkRules, mapId = 0, options) {
+    const send = fixture(options);
     const { room } = send(host, 1, 0, rules);
     const fields = { ...rules, room, lobbyEpoch: 1, loadedMap: mapId };
     send(guest, 1, 10, fields);
@@ -267,7 +274,7 @@ function startNetworkMatch(rules = networkRules, mapId = 0) {
 }
 
 const arenaWithSpike = { ...shieldRules, version: 11 };
-const currentArena = { ...shieldRules, version: 20, map: true };
+const currentArena = { ...shieldRules, version: 22, map: true };
 const [[grandLeftX, grandLeftY], [grandRightX, grandRightY]] = bundledArenaSpawns[1];
 
 test('Arena 67 loads for both seats and clears inverted gravity in relayed respawn poses', () => {
@@ -767,4 +774,214 @@ test('the sweep finds a hit between snapshots while stationary or out-of-range b
         send(host, at + 2, { y: 225, jump: 2 });
     }
     assert.equal(send(guest, 4110, { x: 405, y: 225 }).hp, 3);
+});
+
+test('skills use the round clock and both seats recover the same draws after missed replies', () => {
+    const draws = [arenaSkill.invincibleShield, arenaSkill.longSword, arenaSkill.longSword, arenaSkill.longSword];
+    const send = startNetworkMatch(currentArena, 1, { drawSkill: () => {
+        assert.ok(draws.length, 'only one draw per fighter per interval');
+        return draws.shift();
+    } });
+    const empty = [0, 0];
+    assert.deepEqual(send(host, 3049).skills, { self: empty, peer: empty, refresh: 0 });
+    assert.equal(send(host, 3050).skills.refresh, 20000);
+    for (const now of [6050, 11050, 16050, 21050]) {
+        send(host, now);
+        send(guest, now);
+    }
+    assert.deepEqual(send(host, 23049).skills, { self: empty, peer: empty, refresh: 1 });
+    assert.deepEqual(send(host, 23050).skills, { self: [4, 5000], peer: [3, 10000], refresh: 20000 });
+    assert.deepEqual(send(guest, 23250).skills, { self: [3, 9800], peer: [4, 4800], refresh: 19800 });
+    const down = send(host, 23300, { environmentDeath: 1 });
+    assert.equal(down.hp, 0);
+    assert.equal(down.score[1], 1);
+    assert.deepEqual(send(guest, 23950).skills.peer, [4, 4100]);
+    const up = send(host, 23951, { life: 1, x: grandLeftX, y: grandLeftY });
+    assert.equal(up.hp, 4);
+    assert.deepEqual(up.skills.self, [4, 4099]);
+    assert.deepEqual(send(host, 28049).skills.self, [4, 1]);
+    assert.deepEqual(send(guest, 28050).skills.peer, empty);
+    assert.deepEqual(send(host, 33049).skills.peer, [3, 1]);
+    assert.deepEqual(send(guest, 33050).skills.self, empty);
+    for (const player of [host, guest]) send(player, 38050);
+    assert.deepEqual(send(guest, 43051).skills, { self: [3, 9999], peer: [3, 9999], refresh: 19999 });
+    assert.equal(draws.length, 0);
+});
+
+function equippedFight(leftSkill, rightSkill, at = 0) {
+    const fight = shieldFight();
+    const skills = [leftSkill, rightSkill];
+    grantSkills(fight.combat, at, () => skills.shift());
+    return fight;
+}
+
+test('either opposing blade deals two damage once per swing, including lethal hits at one or two HP', () => {
+    for (const x of [250, 350]) {
+        const { right, frame, events } = equippedFight(arenaSkill.dualSwords, arenaSkill.longSword);
+        frame(0, { left: { jump: 1 }, right: { x } });
+        frame(225, { right: { x } });
+        assert.equal(right.hp, 2);
+        assert.equal(events.length, 1);
+        frame(500, { left: { jump: 2 }, right: { x } });
+        assert.equal(right.hp, 0);
+        assert.equal(events[1].lethal, true);
+    }
+    const { right, frame, events } = equippedFight(arenaSkill.dualSwords, arenaSkill.miniCube);
+    right.hp = 1;
+    frame(100, { left: { jump: 1 } });
+    assert.equal(right.hp, 0);
+    assert.equal(events[0].lethal, true);
+});
+
+test('extended blade and mini hurtbox agree with the drawn tip and cube size', () => {
+    for (const [attack, target, x, hp] of [
+        [arenaSkill.none, arenaSkill.none, 374, 3], [arenaSkill.none, arenaSkill.miniCube, 374, 4],
+        [arenaSkill.none, arenaSkill.miniCube, 368, 3], [arenaSkill.none, arenaSkill.none, 399, 4],
+        [arenaSkill.longSword, arenaSkill.none, 399, 3], [arenaSkill.longSword, arenaSkill.none, 400, 4],
+        [arenaSkill.longSword, arenaSkill.miniCube, 393, 3], [arenaSkill.longSword, arenaSkill.miniCube, 394, 4],
+    ]) {
+        const { frame, right } = equippedFight(attack, target);
+        frame(1, { left: { jump: 1 }, right: { x } });
+        assert.equal(right.hp, hp, `attack ${attack}, target ${target}, x ${x}`);
+    }
+});
+
+test('the automatic shield repeatedly blocks dual damage and preserves an overlapping manual shield', () => {
+    const { frame, right, events } = equippedFight(arenaSkill.dualSwords, arenaSkill.invincibleShield);
+    frame(0, { left: { jump: 1 } });
+    frame(500, { left: { jump: 2 } });
+    frame(4900, { left: { jump: 3 }, right: { shield: 1 } });
+    assert.equal(right.hp, 4);
+    assert.equal(shieldRemaining(right, 4900), 450);
+    assert.deepEqual(events.map(hit => hit.blocked), [true, true, true]);
+    frame(5350, { left: { jump: 4 } });
+    assert.equal(right.hp, 2);
+});
+
+test('swept contacts use the skill at the sample time across activation and expiration', () => {
+    for (const [at, jumpAt, sampleAt, hp] of [[100, 80, 120, 3], [100, 5080, 5120, 4]]) {
+        const { right, frame } = equippedFight(arenaSkill.miniCube, arenaSkill.invincibleShield, at);
+        frame(jumpAt, { left: { jump: 1 }, right: { x: 375 } });
+        frame(sampleAt, { right: { x: 340 } });
+        assert.equal(right.hp, hp);
+    }
+    for (const [time, hp] of [[9999, 3], [10000, 4]]) {
+        const { right, frame } = equippedFight(arenaSkill.longSword, arenaSkill.dualSwords);
+        frame(time, { left: { jump: 1 }, right: { x: 399 } });
+        assert.equal(right.hp, hp);
+    }
+});
+
+test('finishing and replaying a round discard active skills and start a new 20 second clock', () => {
+    const send = startNetworkMatch(currentArena, 1, { drawSkill: () => arenaSkill.miniCube });
+    for (const now of [5000, 10000, 15000, 20000]) {
+        send(host, now);
+        send(guest, now);
+    }
+    for (let life = 0; life < 10; ++life) {
+        const now = 23050 + 750 * life;
+        assert.deepEqual(send(host, now).skills.self, [2, 10000 - 750 * life]);
+        const death = send(guest, now, { life, environmentDeath: 1 });
+        if (life === 9) assert.deepEqual(death.skills, { self: [0, 0], peer: [0, 0], refresh: 0 });
+    }
+    send(host, 30000, { rematch: 1 });
+    assert.equal(send(guest, 30001, { rematch: 1 }).round, 2);
+    send(guest, 30002, { round: 2 });
+    send(host, 30003, { round: 2 });
+    assert.deepEqual(send(guest, 33003, { round: 2 }).skills, { self: [0, 0], peer: [0, 0], refresh: 20000 });
+});
+
+test('a two-damage knockout gives exactly one point and both seats receive one lethal event', () => {
+    const send = startNetworkMatch(currentArena, 1, { drawSkill: () => arenaSkill.dualSwords });
+    for (const now of [5000, 10000, 15000, 20000, 23050]) {
+        send(host, now, { x: 300, y: 315 });
+        send(guest, now, { x: 350, y: 315 });
+    }
+    const first = send(host, 23051, { x: 300, y: 315, jump: 1 });
+    assert.equal(first.peerHp, 2);
+    assert.deepEqual(first.score, [0, 0]);
+    send(guest, 23550, { x: 350, y: 315, hitAck: 1 });
+    const lethal = send(host, 23551, { x: 300, y: 315, jump: 2, hitAck: 1 });
+    const victim = send(guest, 23552, { x: 350, y: 315, hitAck: 1 });
+    assert.equal(lethal.peerHp, 0);
+    assert.equal(victim.hp, 0);
+    assert.deepEqual(lethal.score, [1, 0]);
+    assert.deepEqual(victim.score, lethal.score);
+    assert.equal(lethal.hits.length, 1);
+    assert.equal(lethal.hits[0].flags, 3);
+    assert.deepEqual(victim.hits, lethal.hits);
+});
+
+test('quad swords can hit with all four blades in one jump and consume a manual block on only one blade', () => {
+    for (const manual of [0, 1]) {
+        const { right, events, frame } = equippedFight(arenaSkill.quadSwords, arenaSkill.none);
+        frame(0, { left: { jump: 1 }, right: { shield: manual } });
+        for (let time = 5; time <= 450; time += 5) frame(time);
+        assert.equal(events.length, 4);
+        assert.equal(events.filter(hit => hit.blocked).length, manual);
+        assert.equal(right.hp, manual);
+        assert.equal(events.filter(hit => hit.lethal).length, 1 - manual);
+    }
+    const guarded = equippedFight(arenaSkill.quadSwords, arenaSkill.invincibleShield);
+    guarded.frame(0, { left: { jump: 1 } });
+    for (let t = 10; t <= 450; t += 10) guarded.frame(t);
+    assert.deepEqual(guarded.events.map(hit => hit.blocked), [true, true, true, true]);
+    const expired = equippedFight(arenaSkill.quadSwords, arenaSkill.none);
+    expired.frame(5000, { left: { jump: 1 }, right: { x: 250 } });
+    assert.deepEqual(expired.events, []);
+});
+
+test('auto attack rotates while grounded, hitting once per rotation independently of jump input', () => {
+    const { right, frame, events } = equippedFight(arenaSkill.autoAttack, arenaSkill.none, 100);
+    frame(99);
+    assert.equal(right.hp, 4);
+    frame(100);
+    assert.equal(right.hp, 3);
+    for (let time = 110; time <= 550; time += 10) frame(time, { left: { jump: time } });
+    assert.equal(right.hp, 2);
+    assert.equal(events.length, 2);
+    const late = equippedFight(arenaSkill.autoAttack, arenaSkill.none);
+    late.frame(10000);
+    late.frame(10450);
+    assert.deepEqual(late.events, []);
+    late.frame(10451, { left: { jump: 1 } });
+    assert.equal(late.right.hp, 3);
+});
+
+test('heal is immediate once, has no stored charge at full HP, and cannot revive a defeated fighter', () => {
+    for (const hp of [1, 2, 3, 4, 0]) {
+        const { combat, right, frame } = shieldFight();
+        right.hp = hp;
+        grantSkills(combat, 100, () => arenaSkill.heal);
+        frame(100);
+        assert.equal(right.hp, hp ? 4 : 0);
+        frame(101, { left: { jump: 1 } });
+        frame(120);
+        assert.equal(right.hp, hp ? 3 : 0);
+    }
+});
+
+test('v22 broadcasts the eight-skill pool, a brief heal notice and the 15-second speed window to both seats', () => {
+    const draws = [arenaSkill.superSpeed, arenaSkill.heal];
+    const send = startNetworkMatch(currentArena, 0, { drawSkill: max => {
+        assert.equal(max, 8);
+        return draws.shift();
+    } });
+    for (const t of [5000, 10000, 15000, 20000]) {
+        send(host, t);
+        send(guest, t);
+    }
+    assert.deepEqual(send(host, 23050).skills, { self: [7, 15000], peer: [8, 1500], refresh: 20000 });
+    assert.deepEqual(send(guest, 23050).skills, { self: [8, 1500], peer: [7, 15000], refresh: 20000 });
+    assert.deepEqual(send(guest, 24550).skills.self, [0, 0]);
+    for (const t of [28000, 33000, 38049]) {
+        const live = send(host, t);
+        assert.deepEqual(live.skills.self, [7, 38050 - t]);
+        send(guest, t);
+    }
+    assert.deepEqual(send(host, 38050).skills.self, [0, 0]);
+    const legacy = startNetworkMatch({ ...currentArena, version: 21 }, 0,
+        { drawSkill: max => { assert.equal(max, 4); return arenaSkill.invincibleShield; } });
+    for (const t of [5000, 10000, 15000, 20000]) { legacy(host, t); legacy(guest, t); }
+    assert.deepEqual(legacy(host, 23050).skills.self, [4, 5000]);
 });

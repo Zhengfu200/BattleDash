@@ -1,6 +1,6 @@
-import { randomBytes } from 'node:crypto';
-import { acceptCombatInput, advanceCombat, combatAvatar, createCombat, reportEnvironmentDeath, shieldCooldownRemaining,
-    shieldRemaining, swingRemaining } from './arena-combat.mjs';
+import { randomBytes, randomInt } from 'node:crypto';
+import { acceptCombatInput, activeSkill, advanceCombat, arenaSkill, combatAvatar, createCombat, grantSkills,
+    reportEnvironmentDeath, shieldCooldownRemaining, shieldRemaining, skillRefreshMs, swingRemaining } from './arena-combat.mjs';
 
 const magic = 0x32304442; // BD02, little endian.
 const roomQueryMagic = 0x51524442; // BDRQ
@@ -30,11 +30,17 @@ const shieldOffset = networkPacketSize;
 const mapPacketSize = shieldPacketSize + 8;
 const mapOffset = shieldPacketSize;
 const mapSelectionOffset = mapOffset + 4;
+// Version 21 uses three previously reserved reply words. Request offsets are unchanged.
+const selfSkillOffset = deathEffectOffset;
+const peerSkillOffset = lobbyPacketSize + 12;
+const skillRefreshOffset = mapSelectionOffset;
 const bundledArenaVersion = 14;
 const nativeCollisionArenaVersion = 15;
 const doubleJumpArenaVersion = 17;
 const retiredMapArenaVersion = 19;
-const currentArenaVersion = 20;
+const arena67Version = 20;
+const randomSkillArenaVersion = 21;
+const expandedSkillArenaVersion = 22;
 const floorSpikeArenaVersion = 11;
 const mapsArenaVersion = 12;
 const killScoreArenaVersion = 13;
@@ -68,7 +74,8 @@ export const bundledArenaSpawns = [undefined, [[270, 315], [1200, 315]], [[1695,
 function newCombat(version, mapId = 0) {
     const hasDefaultSpike = mapId === 0 &&
         [floorSpikeArenaVersion, mapsArenaVersion, killScoreArenaVersion, bundledArenaVersion,
-            nativeCollisionArenaVersion, doubleJumpArenaVersion, retiredMapArenaVersion, currentArenaVersion].includes(version);
+            nativeCollisionArenaVersion, doubleJumpArenaVersion, retiredMapArenaVersion, arena67Version,
+            randomSkillArenaVersion, expandedSkillArenaVersion].includes(version);
     return createCombat(hasDefaultSpike, bundledArenaSpawns[mapId]);
 }
 
@@ -81,7 +88,12 @@ function validAvatar(packet, version) {
     const flags = packet.readUInt32LE(60);
     return Math.abs(packet.readFloatLE(36)) <= 10000 && Math.abs(packet.readFloatLE(40)) <= 10000 &&
         Math.abs(packet.readFloatLE(44)) <= 1e7 && icon >= 1 && icon <= 1000 &&
-        (flags <= 1 || (version >= currentArenaVersion && flags === 3));
+        (flags <= 1 || (version >= arena67Version && flags === 3));
+}
+
+function skillWord(fighter, now, version) {
+    const { kind, remainingMs } = activeSkill(fighter, now);
+    return (remainingMs << (version >= expandedSkillArenaVersion ? 4 : 3)) | kind;
 }
 
 function startHitHistory() {
@@ -109,7 +121,8 @@ function startNextRound(room) {
 }
 
 // A relay hosts one arena match. Match admission and the start time are owned here.
-export function createArenaRoom(socket, isNewer, { localHostOnly = false } = {}) {
+export function createArenaRoom(socket, isNewer,
+    { localHostOnly = false, drawSkill = lastSkill => randomInt(1, lastSkill + 1) } = {}) {
     let room;
     const retired = new Map();
 
@@ -187,6 +200,7 @@ export function createArenaRoom(socket, isNewer, { localHostOnly = false } = {})
         const session = packet.readBigUInt64LE(8);
         const knownRoom = packet.readBigUInt64LE(16);
         const version = packet.readUInt32LE(24);
+        const withSkills = withMap && version >= randomSkillArenaVersion;
         const role = packet.readUInt32LE(28);
         const flags = packet.readUInt32LE(32);
         const wantsReady = withLobby ? packet.readUInt32LE(lobbyReadyOffset) : 0;
@@ -227,6 +241,12 @@ export function createArenaRoom(socket, isNewer, { localHostOnly = false } = {})
                         response.writeUInt32LE(shieldCooldownRemaining(self, now), shieldOffset + 8);
                     }
                     response.writeUInt32LE(self.lastShieldRequest, shieldOffset + 12);
+                }
+                if (withSkills && status === phase.playing) {
+                    const roundElapsed = now - match.startAt;
+                    response.writeUInt32LE(skillWord(self, now, version), selfSkillOffset);
+                    response.writeUInt32LE(skillWord(opponent, now, version), peerSkillOffset);
+                    response.writeUInt32LE(Math.ceil(skillRefreshMs - roundElapsed % skillRefreshMs), skillRefreshOffset);
                 }
             }
             if (match?.scores) {
@@ -324,7 +344,7 @@ export function createArenaRoom(socket, isNewer, { localHostOnly = false } = {})
         if (inLobby(room)) {
             if (knownRoom === room.id && packet.readUInt32LE(lobbyEpochOffset) === room.lobby.epoch) {
                 const selection = withMap ? packet.readUInt32LE(mapSelectionOffset) : room.mapId;
-                const mapCount = room.version >= currentArenaVersion ? bundledArenaSpawns.length : 2;
+                const mapCount = room.version >= arena67Version ? bundledArenaSpawns.length : 2;
                 if (side === 0 && selection < mapCount && selection !== room.mapId) {
                     room.mapId = selection;
                     room.lobby.epoch = (room.lobby.epoch + 1) >>> 0 || 1;
@@ -365,6 +385,14 @@ export function createArenaRoom(socket, isNewer, { localHostOnly = false } = {})
         let peerAvatar = peer?.loaded ? peer.avatar : invisible;
         if (room.combat) {
             const { fighters } = room.combat;
+            if (withSkills && status === phase.playing && !room.round?.winner) {
+                const interval = Math.floor((now - room.startAt) / skillRefreshMs);
+                const drawAt = room.startAt + interval * skillRefreshMs;
+                if (interval > 0 && drawAt !== room.combat.skillDrawAt) {
+                    const lastSkill = room.version >= expandedSkillArenaVersion ? arenaSkill.heal : arenaSkill.invincibleShield;
+                    grantSkills(room.combat, drawAt, () => drawSkill(lastSkill));
+                }
+            }
             if (!room.round?.winner && (!room.round || requestRound === room.round.number)) {
                 const shieldRequest = withShield ? packet.readUInt32LE(shieldOffset) : 0;
                 acceptCombatInput(fighters[side], packet, member.loaded, status === phase.playing, now, isNewer, shieldRequest);

@@ -32,7 +32,8 @@ namespace {
 
 constexpr char ArenaSpawnKey[] = "battledash.multiplayer/arena-spawn";
 constexpr char ArenaMatchKey[] = "battledash.multiplayer/arena-match";
-constexpr int ArenaVersion = 20;
+constexpr int ArenaVersion = RandomSkillArenaVersion;
+constexpr float MiniCubeScale = 0.6f;
 bool openRoomBrowserOnReturn = false;
 constexpr int TileSize = 30;
 constexpr int SolidBlock = 1;
@@ -246,6 +247,67 @@ struct ScoreHud {
     }
 };
 
+char const* skillName(ArenaSkill skill) {
+    switch (skill) {
+        case ArenaSkill::DualSwords: return "Dual Swords";
+        case ArenaSkill::MiniCube: return "Mini Cube";
+        case ArenaSkill::LongSword: return "Long Sword";
+        case ArenaSkill::InvincibleShield: return "Invincible Shield";
+        case ArenaSkill::QuadSwords: return "Quad Swords";
+        case ArenaSkill::AutoAttack: return "Auto Attack";
+        case ArenaSkill::SuperSpeed: return "Super Speed";
+        case ArenaSkill::Heal: return "Heal";
+        default: return "";
+    }
+}
+
+struct SkillHud {
+    CCNode* board = nullptr;
+    CCLabelBMFont* countdown = nullptr;
+    std::array<CCLabelBMFont*, 2> skills{};
+    int displayedCountdown = -1;
+    std::array<ArenaSkill, 2> displayedSkills{};
+    std::array<int, 2> displayedSeconds{};
+
+    void init(CCNode* parent, int z) {
+        board = CCNode::create();
+        parent->addChild(board, z);
+        auto addLabel = [this](CCPoint position, float scale, ccColor3B color) {
+            auto* label = CCLabelBMFont::create("", "bigFont.fnt");
+            label->setPosition(position);
+            label->setScale(scale);
+            label->setColor(color);
+            board->addChild(label);
+            return label;
+        };
+        countdown = addLabel({0.f, 0.f}, 0.34f, {255, 250, 231});
+        skills[0] = addLabel({-62.f, -15.f}, 0.31f, {46, 230, 255});
+        skills[1] = addLabel({62.f, -15.f}, 0.31f, {255, 148, 54});
+        board->setVisible(false);
+    }
+
+    void update(CCSize size, bool playing, float refresh, std::array<SkillState, 2> const& states) {
+        board->setVisible(playing);
+        if (!playing) return;
+        board->setPosition({size.width * 0.5f, size.height - 39.f});
+        auto const seconds = static_cast<int>(std::ceil(refresh));
+        if (seconds != displayedCountdown) {
+            countdown->setString(fmt::format("Next Skill {}s", seconds).c_str());
+            displayedCountdown = seconds;
+        }
+        for (std::size_t i = 0; i < skills.size(); ++i) {
+            auto const remaining = static_cast<int>(std::ceil(states[i].secondsLeft()));
+            skills[i]->setVisible(remaining > 0);
+            if (remaining > 0 && (remaining != displayedSeconds[i] || states[i].kind != displayedSkills[i])) {
+                if (states[i].kind == ArenaSkill::Heal) skills[i]->setString(skillName(states[i].kind));
+                else skills[i]->setString(fmt::format("{} {}s", skillName(states[i].kind), remaining).c_str());
+                displayedSkills[i] = states[i].kind;
+                displayedSeconds[i] = remaining;
+            }
+        }
+    }
+};
+
 char const* roomError(RoomPhase phase) {
     switch (phase) {
         case RoomPhase::NoRoom: return "No room. Ask the host to create one.";
@@ -285,54 +347,198 @@ void poseTeamMarker(CCDrawNode* marker, CCNode* cube, bool inverted) {
     }
 }
 
-CCDrawNode* makeSword() {
-    auto* sword = CCDrawNode::create();
+void drawSword(CCDrawNode* sword, bool extended) {
+    auto const bladeX = [extended](float x) { return 32.f + (x - 32.f) * (extended ? 2.f : 1.f); };
     ccColor4F const outline{0.13f, 0.21f, 0.32f, 1.f};
     ccColor4F const gold{1.f, 0.73f, 0.30f, 1.f};
-    CCPoint blade[]{{32.f, -3.f}, {50.f, -3.f}, {57.f, 0.f}, {50.f, 3.f}, {32.f, 3.f}};
+    CCPoint blade[]{{32.f, -3.f}, {bladeX(50.f), -3.f}, {bladeX(57.f), 0.f}, {bladeX(50.f), 3.f}, {32.f, 3.f}};
+    sword->clear();
     sword->drawPolygon(blade, 5, {0.69f, 0.88f, 1.f, 1.f}, 0.8f, outline);
-    sword->drawSegment({34.f, 1.f}, {50.f, 1.f}, 0.6f, {0.96f, 0.99f, 1.f, 1.f});
+    sword->drawSegment({bladeX(34.f), 1.f}, {bladeX(50.f), 1.f}, 0.6f, {0.96f, 0.99f, 1.f, 1.f});
     sword->drawSegment({22.f, 0.f}, {32.f, 0.f}, 1.8f, outline);
     sword->drawSegment({31.f, -5.f}, {31.f, 5.f}, 1.6f, gold);
     sword->drawDot({22.f, 0.f}, 2.f, gold);
-    sword->setVisible(false);
-    return sword;
 }
 
-void poseSword(CCDrawNode* sword, CCNode* avatar, SpawnSide side, float swing) {
-    if (!sword) return;
-    bool const visible = avatar && avatar->isVisible();
-    sword->setVisible(visible);
-    if (!visible) return;
-    sword->setPosition(avatar->getPosition());
-    sword->setRotation(side == SpawnSide::Left ? -360.f * swing : 180.f + 360.f * swing);
+struct SwordView {
+    std::array<CCDrawNode*, 4> blades{};
+    bool extended = false;
+
+    void init(CCNode* parent, int z) {
+        for (auto& blade : blades) {
+            blade = CCDrawNode::create();
+            drawSword(blade, false);
+            blade->setVisible(false);
+            parent->addChild(blade, z);
+        }
+    }
+
+    void update(CCNode* avatar, SpawnSide side, float swing, ArenaSkill skill) {
+        if (!blades.front()) return;
+        int const count = skill == ArenaSkill::QuadSwords ? 4 : skill == ArenaSkill::DualSwords ? 2 : 1;
+        bool const visible = avatar && avatar->isVisible();
+        bool const longSword = skill == ArenaSkill::LongSword;
+        if (longSword != extended) {
+            drawSword(blades.front(), longSword);
+            extended = longSword;
+        }
+        auto const rotation = side == SpawnSide::Left ? -360.f * swing : 180.f + 360.f * swing;
+        for (int i = 0; i < 4; ++i) {
+            auto* blade = blades[i];
+            blade->setVisible(visible && i < count);
+            if (visible && i < count) {
+                blade->setPosition(avatar->getPosition());
+                blade->setRotation(rotation - i * 360.f / count);
+            }
+        }
+    }
+};
+
+struct MiniCubeVisual {
+    struct SpriteScale {
+        Ref<CCSprite> sprite;
+        float x = 1.f;
+        float y = 1.f;
+    };
+    std::array<SpriteScale, 4> scaled{};
+
+    void update(PlayerObject* player, bool mini) {
+        // Scale the icon graphics. The native PlayerObject still drives physics and portals.
+        std::array<CCSprite*, 4> icons{};
+        if (player && mini) {
+            icons = {player->m_iconSprite, player->m_iconSpriteSecondary, player->m_iconGlow, player->m_iconSpriteWhitener};
+        }
+        for (std::size_t i = 0; i < scaled.size(); ++i) {
+            auto* icon = icons[i];
+            for (auto* parent = icon ? icon->getParent() : nullptr; parent; parent = parent->getParent()) {
+                if (std::ranges::find(icons, parent) != icons.end()) {
+                    icon = nullptr;
+                    break;
+                }
+            }
+            auto& scale = scaled[i];
+            if (icon != scale.sprite.data()) {
+                if (scale.sprite) {
+                    scale.sprite->setScaleX(scale.x);
+                    scale.sprite->setScaleY(scale.y);
+                }
+                scale = icon ? SpriteScale{icon, icon->getScaleX(), icon->getScaleY()} : SpriteScale{};
+            }
+            if (icon) {
+                icon->setScaleX(scale.x * MiniCubeScale);
+                icon->setScaleY(scale.y * MiniCubeScale);
+            }
+        }
+    }
+};
+
+// Rasterize the stock ring particle on a square grid once for both fighters.
+CCSpriteFrame* makeShieldFrame(bool impactArc) {
+    auto* pixel = CCSprite::create("square.png");
+    auto* canvas = CCRenderTexture::create(64, 64);
+    if (!pixel || !canvas) return nullptr;
+    constexpr float step = 2.5f;
+    pixel->setScale(step / pixel->getContentSize().width);
+    canvas->beginWithClear(0.f, 0.f, 0.f, 0.f);
+    for (int y = -10; y <= 10; ++y) {
+        for (int x = -10; x <= 10; ++x) {
+            float const distance = std::hypot(float(x), float(y));
+            if (distance < 8.5f || distance > 10.f || (impactArc && x < std::abs(y))) continue;
+            pixel->setPosition({32.f + step * x, 32.f + step * y});
+            pixel->setOpacity(distance < 9.1f ? 140 : 255);
+            pixel->visit();
+        }
+    }
+    canvas->end();
+    auto* image = canvas->getSprite();
+    image->getTexture()->setAliasTexParameters();
+    return CCSpriteFrame::createWithTexture(image->getTexture(), image->getTextureRect());
 }
 
-CCDrawNode* makeShieldRing() {
-    auto* ring = CCDrawNode::create();
-    ring->setVisible(false);
-    return ring;
-}
+struct ShieldView {
+    CCNode* root = nullptr;
+    CCSprite* shell = nullptr;
+    CCSprite* pulse = nullptr;
+    CCNode* impacts = nullptr;
+    Ref<CCSpriteFrame> arc;
+    ccColor3B team{};
 
-void poseShieldRing(CCDrawNode* ring, CCNode* avatar, SpawnSide side, float secondsLeft) {
-    if (!ring) return;
-    bool const visible = secondsLeft > 0.f && avatar && avatar->isVisible();
-    ring->setVisible(visible);
-    if (!visible) return;
+    void init(CCNode* parent, int z, SpawnSide side, CCSpriteFrame* ring, CCSpriteFrame* arcFrame) {
+        if (!ring || !arcFrame) return;
+        arc = arcFrame;
+        root = CCNode::create();
+        parent->addChild(root, z);
+        team = side == SpawnSide::Left ? ccColor3B{55, 231, 255} : ccColor3B{255, 152, 58};
+        shell = CCSprite::createWithSpriteFrame(ring);
+        shell->setColor(team);
+        root->addChild(shell);
+        pulse = CCSprite::createWithSpriteFrame(ring);
+        root->addChild(pulse);
+        impacts = CCNode::create();
+        root->addChild(impacts);
+        root->setVisible(false);
+    }
 
-    constexpr float duration = ShieldDurationMs / 1000.f;
-    float const opening = std::clamp((duration - secondsLeft) / 0.1f, 0.f, 1.f);
-    float const fade = std::min(1.f, secondsLeft / 0.1f);
-    float const eased = 1.f - (1.f - opening) * (1.f - opening);
-    float const radius = std::lerp(16.f, 24.f, eased);
-    auto const tint = side == SpawnSide::Left ? LeftColor : RightColor;
-    ring->setPosition(avatar->getPosition());
-    ring->clear();
-    ring->drawCircle({0.f, 0.f}, radius, tintedAlpha(tint, 0.10f * fade),
-        0.9f, tintedAlpha(tint, 0.93f * fade), 40);
-    if (opening < 1.f) {
-        ring->drawCircle({0.f, 0.f}, radius + 3.f * opening, Transparent, 0.6f,
-            tintedAlpha(tint, 0.55f * (1.f - opening)), 40);
+    void update(CCNode* avatar, FighterState const& fighter, bool playing, bool invincible) {
+        if (!root) return;
+        bool const visible = playing && fighter.health && avatar && avatar->isVisible();
+        root->setVisible(visible);
+        if (!visible) {
+            if (impacts->getChildrenCount()) impacts->removeAllChildrenWithCleanup(true);
+            return;
+        }
+        root->setPosition(avatar->getPosition());
+        float const left = invincible ? fighter.skill.secondsLeft() : fighter.shieldSecondsLeft();
+        shell->setVisible(left > 0.f);
+        pulse->setVisible(left > 0.f);
+        if (left <= 0.f) return;
+        float const duration = (invincible ? InvincibleShieldDurationMs : ShieldDurationMs) / 1000.f;
+        float const age = std::max(0.f, duration - left);
+        float const opening = std::min(1.f, age / 0.14f);
+        float const fade = std::min(1.f, left / 0.12f);
+        shell->setScale(std::lerp(0.54f, 1.f, opening));
+        shell->setOpacity(static_cast<GLubyte>(225.f * fade));
+        float const phase = std::fmod(age, 0.62f) / 0.62f;
+        pulse->setColor(invincible ? ccColor3B{255, 219, 94} : team);
+        pulse->setScale(shell->getScale() * (1.05f + phase * 0.24f));
+        pulse->setOpacity(static_cast<GLubyte>((invincible ? 245.f : 138.f) * (1.f - phase) * fade));
+    }
+
+    void block(CombatHit const& hit) {
+        if (!root || !root->isVisible()) return;
+        auto const offset = CCPoint{hit.x, hit.y} - root->getPosition();
+        auto* flash = CCSprite::createWithSpriteFrame(arc);
+        flash->setColor({255, 248, 200});
+        flash->setRotation(-std::atan2(offset.y, offset.x) * 180.f / std::numbers::pi_v<float>);
+        impacts->addChild(flash, 1);
+        flash->runAction(CCSequence::create(CCFadeOut::create(0.20f), CCRemoveSelf::create(), nullptr));
+        auto* wave = CCSprite::createWithSpriteFrame(shell->displayFrame());
+        wave->setColor(team);
+        impacts->addChild(wave);
+        auto* spread = CCSpawn::createWithTwoActions(CCScaleTo::create(0.32f, 1.68f), CCFadeOut::create(0.32f));
+        wave->runAction(CCSequence::create(spread, CCRemoveSelf::create(), nullptr));
+    }
+};
+
+void breakHeart(CCSprite* heart, CCNode* fragments) {
+    auto const rect = heart->getTextureRect();
+    bool const rotated = heart->isTextureRectRotated();
+    float const half = rect.size.width * 0.5f;
+    for (int i = 0; i < 2; ++i) {
+        auto slice = rect;
+        slice.size.width = half;
+        if (rotated) slice.origin.y += i * half;
+        else slice.origin.x += i * half;
+        auto* shard = CCSprite::createWithTexture(heart->getTexture());
+        shard->setTextureRect(slice, rotated, slice.size);
+        float const sign = i == 0 ? -1.f : 1.f;
+        shard->setScale(heart->getScale());
+        shard->setColor(heart->getColor());
+        shard->setPosition(heart->getPosition() + CCPoint{sign * half * shard->getScale() * 0.5f, 0.f});
+        fragments->addChild(shard);
+        auto* flight = CCSpawn::create(CCJumpBy::create(0.32f, {sign * 6.f, -7.f}, 5.f, 1),
+            CCRotateBy::create(0.32f, sign * 42.f), CCFadeOut::create(0.32f), nullptr);
+        shard->runAction(CCSequence::create(flight, CCRemoveSelf::create(), nullptr));
     }
 }
 
@@ -342,7 +548,10 @@ struct FighterHud {
     CCLabelBMFont* network = nullptr;
     CCDrawNode* shield = nullptr;
     int shieldSteps = -1;
-    std::array<CCDrawNode*, MaxHealth> segments{};
+    std::array<CCSprite*, MaxHealth> hearts{};
+    CCNode* fragments = nullptr;
+    std::optional<std::uint32_t> displayedHealth;
+    std::uint32_t displayedLife = 0;
     CubeAppearance appearance;
     NetworkLink displayedNetwork;
 
@@ -371,29 +580,34 @@ struct FighterHud {
         root->addChild(icon);
         appearance = avatar;
         paintAvatar(icon, avatar);
-        for (std::size_t i = 0; i < segments.size(); ++i) {
-            auto* segment = CCDrawNode::create();
-            auto* track = CCDrawNode::create();
-            CCPoint shape[]{{-9.f, -5.f}, {9.f, -5.f}, {9.f, 5.f}, {-9.f, 5.f}};
-            track->drawPolygon(shape, 4, {0.16f, 0.22f, 0.31f, 1.f}, 0.f, background);
-            segment->drawPolygon(shape, 4, color, 0.f, color);
-            auto const x = sign * (28.f + 23.f * static_cast<float>(i));
-            track->setPosition({x, 0.f});
-            segment->setPosition({x, 0.f});
-            root->addChild(track);
-            root->addChild(segment);
-            segments[i] = segment;
+        fragments = CCNode::create();
+        root->addChild(fragments, 1);
+        for (std::size_t i = 0; i < hearts.size(); ++i) {
+            auto* heart = CCSprite::createWithSpriteFrameName("d_heart01_001.png");
+            heart->setScale(18.f / heart->getContentSize().width);
+            heart->setColor({255, 78, 100});
+            heart->setPosition({sign * (28.f + 23.f * i), 0.f});
+            root->addChild(heart);
+            hearts[i] = heart;
         }
     }
 
-    void update(CCNode* parent, SpawnSide side, CCSize size, CubeAppearance const& avatar, std::uint32_t health) {
+    void update(CCNode* parent, SpawnSide side, CCSize size, CubeAppearance const& avatar, FighterState const& fighter) {
         if (!root) init(parent, side, avatar);
         root->setPosition({side == SpawnSide::Left ? 25.f : size.width - 25.f, size.height - 23.f});
         if (appearance != avatar) {
             paintAvatar(icon, avatar);
             appearance = avatar;
         }
-        for (std::size_t i = 0; i < segments.size(); ++i) segments[i]->setVisible(i < health);
+        if (displayedHealth == fighter.health && displayedLife == fighter.life) return;
+        bool const sameLife = displayedHealth.has_value() && displayedLife == fighter.life;
+        if (!sameLife || fighter.health > *displayedHealth) fragments->removeAllChildrenWithCleanup(true);
+        for (std::size_t i = 0; i < hearts.size(); ++i) {
+            if (sameLife && i >= fighter.health && i < *displayedHealth) breakHeart(hearts[i], fragments);
+            hearts[i]->setVisible(i < fighter.health);
+        }
+        displayedHealth = fighter.health;
+        displayedLife = fighter.life;
     }
 
     void updateShield(SpawnSide side, float progress, bool visible) {
@@ -1109,12 +1323,14 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         Ref<SimplePlayer> remote;
         battledash::CubeAppearance localAppearance;
         battledash::CubeAppearance remoteAppearance;
-        CCDrawNode* localSword = nullptr;
-        CCDrawNode* remoteSword = nullptr;
+        battledash::SwordView localSword;
+        battledash::SwordView remoteSword;
+        battledash::MiniCubeVisual localMini;
+        battledash::SkillHud skillHud;
         CCDrawNode* localTeamMarker = nullptr;
         CCDrawNode* remoteTeamMarker = nullptr;
-        CCDrawNode* localShield = nullptr;
-        CCDrawNode* remoteShield = nullptr;
+        battledash::ShieldView localShield;
+        battledash::ShieldView remoteShield;
         battledash::FighterHud localHud;
         battledash::FighterHud remoteHud;
         battledash::ScoreHud scoreHud;
@@ -1154,17 +1370,15 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
                     battledash::addSpawnMarker(parent, battledash::SpawnSide::Left, battledash::LeftColor);
                     battledash::addSpawnMarker(parent, battledash::SpawnSide::Right, battledash::RightColor);
                 }
-                m_fields->localSword = battledash::makeSword();
-                parent->addChild(m_fields->localSword, m_player1->getZOrder() + 1);
+                m_fields->localSword.init(parent, m_player1->getZOrder() + 1);
                 if (m_fields->match) {
                     auto const otherSide = *side == battledash::SpawnSide::Left
                         ? battledash::SpawnSide::Right : battledash::SpawnSide::Left;
-                    m_fields->remoteSword = battledash::makeSword();
-                    parent->addChild(m_fields->remoteSword, m_player1->getZOrder() + 1);
-                    m_fields->localShield = battledash::makeShieldRing();
-                    m_fields->remoteShield = battledash::makeShieldRing();
-                    parent->addChild(m_fields->localShield, m_player1->getZOrder() + 2);
-                    parent->addChild(m_fields->remoteShield, m_player1->getZOrder() + 2);
+                    m_fields->remoteSword.init(parent, m_player1->getZOrder() + 1);
+                    auto* ring = battledash::makeShieldFrame(false);
+                    auto* arc = battledash::makeShieldFrame(true);
+                    m_fields->localShield.init(parent, m_player1->getZOrder() + 2, *side, ring, arc);
+                    m_fields->remoteShield.init(parent, m_player1->getZOrder() + 2, otherSide, ring, arc);
                     m_fields->localTeamMarker = battledash::makeTeamMarker(*side);
                     m_fields->remoteTeamMarker = battledash::makeTeamMarker(otherSide);
                     addChild(m_fields->localTeamMarker, 98);
@@ -1181,6 +1395,7 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
             status->setScale(0.45f);
             auto const size = CCDirector::get()->getWinSize();
             m_fields->scoreHud.init(this, 99, size);
+            m_fields->skillHud.init(this, 99);
             status->setPosition({size.width * 0.5f, size.height - 43.f});
             addChild(status, 100);
             m_fields->status = status;
@@ -1450,6 +1665,8 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         m_fields->round = number;
         m_fields->jump = m_fields->life = m_fields->peerLife = 0;
         m_fields->hitEffects.clear();
+        m_fields->localHud.displayedHealth.reset();
+        m_fields->remoteHud.displayedHealth.reset();
         restoreAtSpawn();
         if (m_fields->remote) m_fields->remote->setVisible(false);
         m_fields->ready = m_player1 != nullptr;
@@ -1517,7 +1734,7 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         fields->scoreHud.update(match.score(), !roomError || fields->result, size);
         if (playing || finished) applyFighter(match.selfFighter());
         updateResult(match);
-        fields->status->setPosition({size.width * 0.5f, size.height - 43.f});
+        fields->status->setPosition({size.width * 0.5f, size.height - (playing ? 74.f : 43.f)});
         fields->status->setVisible(!fields->result && (!playing || fields->defeated));
         if (roomError) {
             fields->status->setString(battledash::roomError(phase));
@@ -1533,25 +1750,43 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         auto const otherSide = ownSide == battledash::SpawnSide::Left ? battledash::SpawnSide::Right : battledash::SpawnSide::Left;
         auto const peerLife = match.peerFighter().life;
         auto const peerAppearance = match.peerAppearance();
-        updateRemote(match.peer(), peerAppearance, dt, peerLife != fields->peerLife);
+        auto const& self = match.selfFighter();
+        auto const& peer = match.peerFighter();
+        bool const skillsVisible = phase == RoomPhase::Playing;
+        auto const activeKind = [skillsVisible](battledash::SkillState const& skill) {
+            return skillsVisible && skill.secondsLeft() > 0.f ? skill.kind : battledash::ArenaSkill::None;
+        };
+        auto const selfSkill = activeKind(self.skill);
+        auto const peerSkill = activeKind(peer.skill);
+        std::array<battledash::SkillState, 2> skillStates;
+        skillStates[static_cast<std::size_t>(ownSide)] = self.skill;
+        skillStates[static_cast<std::size_t>(otherSide)] = peer.skill;
+        fields->skillHud.update(size, skillsVisible, match.skillRefreshSeconds(), skillStates);
+        fields->localMini.update(m_player1, selfSkill == battledash::ArenaSkill::MiniCube);
+        updateRemote(match.peer(), peerAppearance, dt, peerLife != fields->peerLife, peerSkill == battledash::ArenaSkill::MiniCube);
         fields->peerLife = peerLife;
         std::array<battledash::ArenaHitEffects::FighterView, 2> fighters{};
         fighters[static_cast<std::size_t>(ownSide)] = {m_player1, fields->life, localAppearance};
         fighters[static_cast<std::size_t>(otherSide)] = {fields->remote, peerLife, peerAppearance};
         if (roomError) fields->hitEffects.clear();
         else fields->hitEffects.update(match.hits(), fighters);
-        battledash::poseSword(fields->localSword, m_player1, ownSide, match.selfFighter().swingProgress());
-        battledash::poseSword(fields->remoteSword, fields->remote, otherSide, match.peerFighter().swingProgress());
-        battledash::poseShieldRing(fields->localShield, m_player1, ownSide,
-            playing && !fields->defeated ? match.selfFighter().shieldSecondsLeft() : 0.f);
-        battledash::poseShieldRing(fields->remoteShield, fields->remote, otherSide,
-            playing ? match.peerFighter().shieldSecondsLeft() : 0.f);
+        fields->localSword.update(m_player1, ownSide, self.swingProgress(), selfSkill);
+        fields->remoteSword.update(fields->remote, otherSide, peer.swingProgress(), peerSkill);
+        fields->localShield.update(m_player1, self, playing, selfSkill == battledash::ArenaSkill::InvincibleShield);
+        fields->remoteShield.update(fields->remote, peer, playing, peerSkill == battledash::ArenaSkill::InvincibleShield);
+        for (auto const& hit : match.hits()) {
+            if (!hit.blocked()) continue;
+            bool const local = hit.victim() == ownSide;
+            if (hit.life == (local ? self.life : peer.life)) {
+                (local ? fields->localShield : fields->remoteShield).block(hit);
+            }
+        }
         battledash::poseTeamMarker(fields->localTeamMarker, roomError ? nullptr : m_player1, m_player1 && m_player1->m_isUpsideDown);
         battledash::poseTeamMarker(fields->remoteTeamMarker, fields->remote, (match.peer().flags & AvatarState::Inverted) != 0);
         bool const showHealth = phase == RoomPhase::Countdown || playing || finished;
         if (showHealth) {
-            fields->localHud.update(this, ownSide, size, localAppearance, match.selfFighter().health);
-            fields->remoteHud.update(this, otherSide, size, peerAppearance, match.peerFighter().health);
+            fields->localHud.update(this, ownSide, size, localAppearance, self);
+            fields->remoteHud.update(this, otherSide, size, peerAppearance, peer);
         }
         fields->localHud.updateShield(ownSide, match.shieldCooldownProgress(), playing || phase == RoomPhase::Countdown);
         fields->localHud.updateNetwork(match.networkFor(ownSide));
@@ -1560,7 +1795,7 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         if (fields->remoteHud.root) fields->remoteHud.root->setVisible(showHealth || fields->result);
     }
 
-    void updateRemote(battledash::AvatarState const& avatar, battledash::CubeAppearance const& appearance, float dt, bool respawned) {
+    void updateRemote(battledash::AvatarState const& avatar, battledash::CubeAppearance const& appearance, float dt, bool respawned, bool mini) {
         auto* fields = m_fields.self();
         auto* parent = m_player1 ? m_player1->getParent() : nullptr;
         if (!parent || !(avatar.flags & battledash::AvatarState::Visible)) {
@@ -1587,7 +1822,9 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         remote->setPosition({current.x + (avatar.x - current.x) * blend, current.y + (avatar.y - current.y) * blend});
         auto const angle = remote->getRotation();
         remote->setRotation(snap ? avatar.rotation : angle + std::remainder(avatar.rotation - angle, 360.f) * blend);
-        remote->setScaleY((avatar.flags & battledash::AvatarState::Inverted) ? -1.f : 1.f);
+        float const scale = mini ? battledash::MiniCubeScale : 1.f;
+        remote->setScaleX(scale);
+        remote->setScaleY((avatar.flags & battledash::AvatarState::Inverted) ? -scale : scale);
         remote->setVisible(true);
     }
 };
@@ -1599,6 +1836,25 @@ class $modify(BattleDashArenaJumpInput, PlayerObject) {
             return nullptr;
         }
         return static_cast<BattleDashArenaPlayLayer*>(play);
+    }
+
+    void updateMove(float dt) {
+        // Platformer derives its horizontal target velocity from playerSpeed in updateMove.
+        // Keep the map's speed setting available to jumps, portals and subsequent steps.
+        auto* play = m_isPlatformer && !m_isDead ? arenaPlayLayer() : nullptr;
+        if (play) {
+            auto const& match = *play->m_fields->match;
+            auto const& fighter = match.selfFighter();
+            if (match.phase() == battledash::RoomPhase::Playing && fighter.health &&
+                fighter.skill.kind == battledash::ArenaSkill::SuperSpeed && fighter.skill.secondsLeft() > 0.f) {
+                float const speed = m_playerSpeed;
+                m_playerSpeed = speed * 2.f;
+                PlayerObject::updateMove(dt);
+                m_playerSpeed = speed;
+                return;
+            }
+        }
+        PlayerObject::updateMove(dt);
     }
 
     bool pushButton(PlayerButton button) {

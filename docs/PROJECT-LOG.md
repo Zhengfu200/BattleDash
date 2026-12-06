@@ -245,3 +245,35 @@ BattleDash `v0.15.0` 面向 Windows x64、Geometry Dash `2.2091` 和 Geode `6.1.
 - 目标为 `Zhengfu200/BattleDash` 的 `main` 分支及 `v0.22.0` 标签。补齐远端 v0.20.1 记录，更新 `README.md` 和 `docs/LAN-SETUP.md` 的安装、选图和实机验收说明。以包含 BD Arena 67 的 `build/windows-2.2091/battledash.multiplayer.geode` 作为直接安装附件。
 - 复跑 38 项自动测试并重新生成 Windows Release 模组包。比对包内清单、DLL、两份地图资源和三个中继脚本，均与本地文件一致。安装包大小为 35836464 字节，SHA-256 为 `e659253f798c23874578702aed3de3c8b1de03e99a9f841ad1f99578043b1ce8`。双端进图、复活和逐类机关表现沿用上节待验收项。
 - 源码提交 `08d9012` 已推送到 `main`。GitHub 的 [v0.22.0 Release](https://github.com/Zhengfu200/BattleDash/releases/tag/v0.22.0) 已发布并标记为 Latest，标签指向该源码提交。从 Release 重新下载 `.geode` 后核对 SHA-256 与本地包一致。
+
+## 2026-12-06｜v0.23.0 随机技能
+
+- 开场三秒倒计时结束后，每 20 秒由中继独立为青橙双方等概率抽签。双剑、Mini Cube 和长剑持续 10 秒，无敌盾持续 5 秒。死亡期间继续计时，重赛重新计时。中继使用剑刃采样接触时刻判断有效技能，双剑单圈最多造成一次两格伤害，技能盾优先于右键盾。Mini Cube 将显示和剑击受击框缩至 60%，地图使用普通 Cube 物理。长剑保留剑柄位置，剑尖从 57 延至 82。
+- `server/arena-combat.mjs` 与 `server/arena-room.mjs` 负责抽取与结算。`src/MatchClient.*` 和 `src/Arena.cpp` 在 264 字节回复中复用三个保留字段，协议升到 21。两端按席位显示相同的技能、时限、场内剑和盾环。说明与验收步骤已加入 `README.md` 和 `docs/LAN-SETUP.md`。
+- 自动验证运行 `node --test server/arena-room.test.mjs server/relay-managed.test.mjs tools/community-arena.test.mjs tools/arena-67.test.mjs`，45 项通过，含 7 项技能回归，覆盖首次和连续刷新、补收快照、精确到期、两刃命中、缩小受击框、延长剑尖、连续格挡、死亡与复活、致命双倍伤害只加一分和重赛。Windows Release 构建成功，逐项比对包内 DLL、中继脚本及清单中的资源，两端隔离安装均与构建包一致。`build/windows-2.2091/battledash.multiplayer.geode` 为 35,840,115 字节，SHA-256 为 `5429f221de5abb0ae849f5f5509d28911552665aea1ccadfaa311c21061bb42f`。
+- 实机双开日志 `Geode 2026-12-06 19.57.11.log` 和 `Geode 2026-12-06 19.57.13.log` 确认两端载入 v0.23.0，19:57:52 在 Arena 67 进入对局。随后出现连接丢失，两端在 19:59:06 于 BattleDash Arena 再次开局。实机截图 `.tools/skills-qa/pair-04.png`、`pair-14.png`、`pair-23.png` 分别核对双剑与长剑、双层无敌盾、Mini Cube 的双端画面，技能名称、归属和秒数一致；连续截图可见到期收起和下一次刷新。
+- 待实机逐项验收：Arena 67 处于倒置重力且抽到 Mini Cube 时的画面、技能期间被击倒后的剩余时效及完整重赛。精确扣血、连续格挡和复活计时以中继自动化测试为依据。两台物理设备上的连接表现待验收。
+
+## 2026-12-06｜v0.24.0 扩展随机技能与双开验收
+
+- 随机池从四种扩至八种。四剑持续 5 秒，沿用跳跃挥剑，每次挥剑的四把剑各可独立扣一格血。自动攻击持续 10 秒，每 450 毫秒旋转一圈。超级速度持续 15 秒，水平移动速度翻倍。回血即时补至四格，满血时抽到也会消耗本次抽取。
+- 中继在 `server/arena-combat.mjs`、`server/arena-room.mjs` 结算抽签与伤害。`src/MatchClient.hpp`、`src/MatchClient.cpp` 和 `src/Arena.cpp` 处理同步、显示和移动。竞技场协议 22 使用四位技能编号，保留协议 21 房间的原四技能抽取和编码。加速在原生水平移动更新时生效，以便实际位移与技能说明一致。
+- 四个测试套件共 49 项通过。Windows Release 已构建。实机移动采样 `.tools/expanded-skill-poses.csv` 中正常与加速的第 90 百分位水平速度分别约为 313 和 621 单位/秒。
+- 已关闭测速房间，重新打开房主和客机。两端日志 `Geode 2026-12-06 20.26.19.log` 与 `Geode 2026-12-06 20.26.21.log` 均记录加载 BattleDash v0.24.0，两个游戏窗口均响应。待玩家在双开对局中验收四剑逐刃扣血、地面自动攻击、加速到期和受伤／满血时的回血表现。
+
+## 2026-12-06｜v0.25.0 像素爱心和圆形冲击波护盾
+
+- 实际核对本机游戏图集后选用 `GJ_GameSheet` 的 `d_heart01_001.png`，着红色并保留像素描边。原候选 `gj_heartOn_001.png` 含绿色勾号。双方头像旁各显示四颗心，丢失的每格血各自触发一次左右分裂、弹开、淡出，持续 0.32 秒。复活和新回合按最新血量直接同步。
+- 使用原版 `ringEffect.plist` 引用的 `square.png` 生成并复用透明像素圆环和定向圆弧。右键盾展开展示阵营色波纹，无敌盾增加金色脉冲。格挡按中继去重后的事件产生定向闪光和独立扩散波，普通盾消耗后波纹仍能播完。代码在 `src/Arena.cpp`、`src/ArenaHitEffects.cpp`，版本和玩法说明在 CMake、模组清单及 README 中更新。
+- Windows Release 构建通过，四个既有测试套件共 49 项全部通过。两端安装包 SHA-256 均与构建包一致；房主和客机日志 `Geode 2026-12-06 20.54.10.log`、`Geode 2026-12-06 20.54.12.log`。实机录制 `.tools/heart-shield-qa/impact.gif` 显示最后一颗心碎裂、空血、复活四心和再次受击；`impact-guest.png` 可核对客机的剩余血量。`shield.gif` 显示右键盾的展开与消退。连续双心碎裂、回血技能和无敌盾连续格挡的完整双端动画留待实机逐项验收。
+
+## 2026-12-06｜BD Arena 67 对战配乐
+
+- 选用游戏自带的《Electrodynamix》（原版曲目编号 14），用快速电子节拍配合对战。`tools/arena-67.mjs` 现为联机地图和编辑器导出写入相同曲目，用原始关卡重新生成了 `maps/arena-67` 下的两个文件。
+- `tools/arena-67.test.mjs` 校验联机资源的曲目编号和编辑器导出的 `k8`。四个既有测试套件共 49 项全部通过。重新打包并核对包内地图、两端安装包和两端运行时地图文件，确认房主、客机本地均有对应音轨。
+- 下次重新载入 BD Arena 67 时生效。待实机试听两端的音乐播放及与战斗音效的搭配。
+
+## 2026-12-06｜GitHub 发布 v0.25.0
+
+- 本次发布覆盖八种随机技能、爱心 HUD、像素波纹护盾与 Arena 67 配乐。README 和安装说明切换至 v0.25.0，并补齐八种技能的时长。
+- 本次 Windows Release 重新构建通过，四套测试 49 项通过，包内清单的版本、七份资源及 Windows DLL 均已核对。实机逐项验收情况见上方的 UI 与配乐记录。

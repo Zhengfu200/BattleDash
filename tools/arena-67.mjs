@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { parseRecord, pack, unpack } from './community-arena.mjs';
 
 const name = 'BD Arena 67';
+const electrodynamixTrack = 14;
 const originalHash = 'ffbe6bd1c2495578cf299def745910cf7c5d1e85ad11808517a8f8244aa23bb8';
 const editorSpawns = [[1695, 375], [2685, 405]];
 const ringIds = new Set(['36', '84', '1022']);
@@ -33,14 +34,14 @@ export function buildArena67(bytes) {
         return `1,914,2,${x},3,${y},31,${label},32,0.35,20,4`;
     });
     const source = [header, ...runtimeObjects, cyan, orange, ''].join(';');
-    const transfer = { name, source, audio: 0, spawns: editorSpawns.map(([x, y]) => [x, y + 90]) };
+    const transfer = { name, source, audio: electrodynamixTrack, spawns: editorSpawns.map(([x, y]) => [x, y + 90]) };
 
     // Keep the editor's test-play start on the cyan side, in Platformer mode.
     // The transfer resource never passes Start Pos to the live match.
     const editorStart = start[0].replace(/^1,31,2,[^,]+,3,[^,]+/, `1,31,2,${editorSpawns[0][0]},3,${editorSpawns[0][1]}`)
         .replace(',kA22,0,', ',kA22,1,');
     const editorSource = `${source}${editorStart};`;
-    const gdlvl = pack(xml.replace('<k>k2</k><s>BD arena 67</s>', `<k>k2</k><s>${name}</s>`)
+    const gdlvl = pack(xml.replace('<k>k2</k><s>BD arena 67</s>', `<k>k2</k><s>${name}</s><k>k8</k><i>${electrodynamixTrack}</i>`)
         .replace(level, pack(editorSource)).replace(/<k>k48<\/k><i>\d+<\/i>/, `<k>k48</k><i>${runtimeObjects.length + 3}</i>`));
     return { transfer, gdlvl, original };
 }

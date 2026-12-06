@@ -66,14 +66,29 @@ inline constexpr std::uint32_t MaxHealth = 4;
 inline constexpr std::uint32_t SwingDurationMs = 450;
 inline constexpr std::uint32_t ShieldDurationMs = 450;
 inline constexpr std::uint32_t ShieldCooldownMs = 2500;
+inline constexpr std::uint32_t RandomSkillArenaVersion = 22;
+inline constexpr std::uint32_t SkillRefreshMs = 20000;
+inline constexpr std::uint32_t SkillDurationMs = 10000;
+inline constexpr std::uint32_t InvincibleShieldDurationMs = 5000;
 inline constexpr std::uint32_t DefaultDeathEffect = 1;
 inline constexpr std::uint32_t LastStockDeathEffect = 20;
+
+enum class ArenaSkill : std::uint32_t { None, DualSwords, MiniCube, LongSword, InvincibleShield,
+    QuadSwords, AutoAttack, SuperSpeed, Heal };
+
+struct SkillState {
+    ArenaSkill kind = ArenaSkill::None;
+    std::chrono::steady_clock::time_point end{};
+
+    float secondsLeft() const;
+};
 
 struct FighterState {
     std::uint32_t health = MaxHealth;
     std::uint32_t life = 0;
     std::chrono::steady_clock::time_point swingEnd{};
     std::chrono::steady_clock::time_point shieldEnd{};
+    SkillState skill;
 
     float swingProgress() const;
     float shieldSecondsLeft() const;
@@ -122,6 +137,7 @@ public:
     void requestMap(ArenaMapId map);
     void requestShield();
     float shieldCooldownProgress() const;
+    float skillRefreshSeconds() const;
     void requestRematch();
     void close();
 
@@ -181,6 +197,7 @@ private:
     std::uint32_t m_pendingShield = 0;
     Clock::time_point m_shieldRequestExpires{};
     Clock::time_point m_shieldReadyAt{};
+    Clock::time_point m_skillRefreshAt{};
     std::uint32_t m_lastJump = 0;
     std::uint32_t m_lastLife = 0;
     std::array<SendStamp, 128> m_stamps{};

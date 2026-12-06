@@ -5,7 +5,17 @@ const shieldCooldownMs = 2500;
 const respawnDelayMs = 650;
 const bladeStart = 32;
 const bladeEnd = 57;
-const halfCubeWithBlade = 17;
+const halfCube = 15;
+const bladePadding = 2;
+const miniCubeScale = 0.6;
+export const arenaSkill = Object.freeze({ none: 0, dualSwords: 1, miniCube: 2, longSword: 3, invincibleShield: 4,
+    quadSwords: 5, autoAttack: 6, superSpeed: 7, heal: 8 });
+export const skillRefreshMs = 20_000;
+const skillDurationMs = 10_000;
+const skillDurations = new Map([
+    [arenaSkill.invincibleShield, 5000], [arenaSkill.quadSwords, 5000],
+    [arenaSkill.superSpeed, 15000], [arenaSkill.heal, 1500], // Heal's duration is its HUD notice only.
+]);
 const degreesToRadians = Math.PI / 180;
 export const maxPoseAgeMs = 250;
 const maxSweepIntervalMs = 100;
@@ -19,16 +29,36 @@ const teleportDistance = 150;
 
 export function createCombat(hasFloorSpike = false, spawns = defaultSpawns) {
     return {
-        hasFloorSpike, updatedAt: null,
+        hasFloorSpike, updatedAt: null, skillDrawAt: null,
         fighters: spawns.map(([spawnX, spawnY], side) => ({
             spawnX, spawnY,
             side, hp: maxHealth, life: 0, confirmedLife: false,
-            respawnAt: null, swingAt: null, hitThisSwing: false,
+            respawnAt: null, swingAt: null, hitSwingAt: null, hitBladeMask: 0,
             shieldAt: null, shieldUntil: 0, shieldReadyAt: 0, lastShieldRequest: 0,
+            skill: null,
             lastJump: 0, pose: null, previousPose: null,
             touchingSpike: false, spikeReadyAt: 0,
         })),
     };
+}
+
+export function grantSkills(combat, at, drawSkill) {
+    combat.skillDrawAt = at;
+    for (const fighter of combat.fighters) {
+        const kind = drawSkill();
+        const duration = skillDurations.get(kind) ?? skillDurationMs;
+        fighter.skill = { kind, at, until: at + duration, healPending: kind === arenaSkill.heal };
+    }
+}
+
+function skillAt(fighter, at) {
+    const { skill } = fighter;
+    return skill && at >= skill.at && at < skill.until ? skill.kind : arenaSkill.none;
+}
+
+export function activeSkill(fighter, now) {
+    const kind = skillAt(fighter, now);
+    return { kind, remainingMs: kind ? Math.ceil(fighter.skill.until - now) : 0 };
 }
 
 export function acceptCombatInput(fighter, packet, loaded, playing, now, isNewer, shieldRequest = 0) {
@@ -53,7 +83,6 @@ export function acceptCombatInput(fighter, packet, loaded, playing, now, isNewer
     if (!visible || teleported) fighter.previousPose = null;
     if (visible && newJump && !swingRemaining(fighter, now)) {
         fighter.swingAt = now;
-        fighter.hitThisSwing = false;
     }
     if (visible && newShield && now >= fighter.shieldReadyAt) {
         fighter.shieldAt = now;
@@ -63,7 +92,16 @@ export function acceptCombatInput(fighter, packet, loaded, playing, now, isNewer
 }
 
 export function swingRemaining(fighter, now) {
-    return fighter.swingAt === null ? 0 : Math.max(0, Math.ceil(fighter.swingAt + swingDurationMs - now));
+    if (!fighter.hp) return 0;
+    const start = swingStartAt(fighter, now);
+    return start === null ? 0 : Math.max(0, Math.ceil(start + swingDurationMs - now));
+}
+
+function swingStartAt(fighter, at) {
+    if (skillAt(fighter, at) === arenaSkill.autoAttack) {
+        return fighter.skill.at + Math.floor((at - fighter.skill.at) / swingDurationMs) * swingDurationMs;
+    }
+    return fighter.swingAt;
 }
 
 export function shieldRemaining(fighter, now) {
@@ -94,9 +132,7 @@ function interpolatedPose(fighter, fraction) {
     };
 }
 
-function bladeContact(attacker, attackerPose, targetPose, at) {
-    const progress = (at - attacker.swingAt) / swingDurationMs;
-    const theta = attacker.side * Math.PI + (attacker.side === 0 ? 1 : -1) * progress * 2 * Math.PI;
+function bladeContact(attackerPose, targetPose, theta, tip, targetHalfSize) {
     const rotation = targetPose.rotation * degreesToRadians;
     const dx = attackerPose.x - targetPose.x;
     const dy = attackerPose.y - targetPose.y;
@@ -109,14 +145,14 @@ function bladeContact(attacker, attackerPose, targetPose, at) {
 
     // Clip the radial blade segment against the cube in its own rotated frame.
     let near = bladeStart;
-    let far = bladeEnd;
+    let far = tip;
     for (const [origin, direction] of [[originX, directionX], [originY, directionY]]) {
         if (Math.abs(direction) < 1e-8) {
-            if (Math.abs(origin) > halfCubeWithBlade) return null;
+            if (Math.abs(origin) > targetHalfSize) return null;
             continue;
         }
-        const a = (-halfCubeWithBlade - origin) / direction;
-        const b = (halfCubeWithBlade - origin) / direction;
+        const a = (-targetHalfSize - origin) / direction;
+        const b = (targetHalfSize - origin) / direction;
         near = Math.max(near, Math.min(a, b));
         far = Math.min(far, Math.max(a, b));
         if (near > far) return null;
@@ -127,30 +163,56 @@ function bladeContact(attacker, attackerPose, targetPose, at) {
     };
 }
 
-function landsHit(attacker, target, from, now) {
-    if (attacker.swingAt === null || attacker.hitThisSwing || !attacker.hp || !target.hp ||
-        !attacker.pose || !target.pose || now - attacker.pose.at > maxPoseAgeMs ||
-        now - target.pose.at > maxPoseAgeMs) return null;
+function collectBladeHits(attacker, target, from, now, hits) {
+    if (!attacker.hp || !target.hp || !attacker.pose || !target.pose ||
+        now - attacker.pose.at > maxPoseAgeMs || now - target.pose.at > maxPoseAgeMs) return;
+    if (attacker.swingAt === null && attacker.skill?.kind !== arenaSkill.autoAttack) return;
 
-    const first = Math.max(from, attacker.swingAt,
-        attacker.pose.teleported ? attacker.pose.at : from,
+    let first = Math.max(from, attacker.pose.teleported ? attacker.pose.at : from,
         target.pose.teleported ? target.pose.at : from);
-    const last = Math.min(now, attacker.swingAt + swingDurationMs);
-    if (first > last) return null;
+    let last = now;
+    if (attacker.skill?.kind !== arenaSkill.autoAttack) {
+        first = Math.max(first, attacker.swingAt);
+        last = Math.min(last, attacker.swingAt + swingDurationMs);
+    }
+    if (first > last) return;
     const steps = Math.max(1, Math.ceil((last - first) / sweepStepMs));
     for (let step = 0; step <= steps; step++) {
         const at = first + (last - first) * step / steps;
+        const start = swingStartAt(attacker, at);
+        if (start === null || at < start || at > start + swingDurationMs) continue;
+        if (start !== attacker.hitSwingAt) {
+            attacker.hitSwingAt = start;
+            attacker.hitBladeMask = 0;
+        }
+        const skill = skillAt(attacker, at);
+        const quad = skill === arenaSkill.quadSwords;
+        if (quad ? attacker.hitBladeMask === 15 : attacker.hitBladeMask !== 0) continue;
+        const dual = skill === arenaSkill.dualSwords;
+        const bladeCount = quad ? 4 : dual ? 2 : 1;
         const fraction = now === from ? 1 : (at - from) / (now - from);
         const impact = interpolatedPose(target, fraction);
-        const contact = bladeContact(attacker, interpolatedPose(attacker, fraction), impact, at);
-        if (contact) return { at, impact, contact };
+        const origin = interpolatedPose(attacker, fraction);
+        const progress = (at - start) / swingDurationMs;
+        const theta = attacker.side * Math.PI + (attacker.side === 0 ? 1 : -1) * progress * 2 * Math.PI;
+        const tip = skill === arenaSkill.longSword ? bladeStart + 2 * (bladeEnd - bladeStart) : bladeEnd;
+        const halfSize = halfCube * (skillAt(target, at) === arenaSkill.miniCube ? miniCubeScale : 1) + bladePadding;
+        for (let blade = 0; blade < bladeCount; blade++) {
+            const bit = 1 << blade;
+            if (attacker.hitBladeMask & bit) continue;
+            const angle = theta + blade * 2 * Math.PI / bladeCount;
+            const contact = bladeContact(origin, impact, angle, tip, halfSize);
+            if (!contact) continue;
+            attacker.hitBladeMask |= bit;
+            hits.push({ at, impact, contact, target, damage: dual ? 2 : 1 });
+            if (!quad) break;
+        }
     }
-    return null;
 }
 
-function applyDamage(target, now) {
-    if (target.hp === 1) defeat(target, now);
-    else --target.hp;
+function applyDamage(target, now, damage = 1) {
+    if (target.hp <= damage) defeat(target, now);
+    else target.hp -= damage;
 }
 
 function defeat(target, now) {
@@ -214,23 +276,42 @@ export function advanceCombat(combat, now, onHit) {
     const [left, right] = combat.fighters;
     const from = Math.max(combat.updatedAt ?? now, now - maxSweepIntervalMs);
     updateRespawns(combat.fighters, now);
-    const hits = [landsHit(left, right, from, now), landsHit(right, left, from, now)];
-    for (const [side, attacker] of combat.fighters.entries()) {
-        const hit = hits[side];
-        if (hit) {
-            const target = combat.fighters[1 - side];
-            attacker.hitThisSwing = true;
-            const blocked = target.shieldAt !== null && hit.at >= target.shieldAt && hit.at < target.shieldUntil;
-            if (blocked) {
-                target.shieldAt = null;
-                target.shieldUntil = 0;
-            } else {
-                applyDamage(target, now);
-            }
-            const { x, y } = blocked ? hit.contact : hit.impact;
-            onHit?.({ x, y, victim: target.side, life: target.life, lethal: target.hp === 0, blocked });
+    const hits = [];
+    collectBladeHits(left, right, from, now, hits);
+    collectBladeHits(right, left, from, now, hits);
+    // Resolve the draw between contacts on either side of the refresh boundary.
+    const healAt = combat.skillDrawAt;
+    const applyHeals = () => {
+        for (const fighter of combat.fighters) {
+            if (!fighter.skill?.healPending) continue;
+            fighter.skill.healPending = false;
+            if (fighter.hp > 0) fighter.hp = maxHealth;
         }
+    };
+    let healPending = combat.fighters.some(fighter => fighter.skill?.healPending);
+    const defeatedAt = [Infinity, Infinity];
+    for (const hit of hits.sort((a, b) => a.at - b.at)) {
+        if (healPending && hit.at >= healAt) {
+            applyHeals();
+            healPending = false;
+        }
+        const target = hit.target;
+        if (!target.hp || defeatedAt[1 - target.side] < hit.at) continue;
+        const invincible = skillAt(target, hit.at) === arenaSkill.invincibleShield;
+        const manualBlock = !invincible && target.shieldAt !== null &&
+            hit.at >= target.shieldAt && hit.at < target.shieldUntil;
+        const blocked = invincible || manualBlock;
+        if (manualBlock) {
+            target.shieldAt = null;
+            target.shieldUntil = 0;
+        } else if (!invincible) {
+            applyDamage(target, now, hit.damage);
+            if (!target.hp) defeatedAt[target.side] = hit.at;
+        }
+        const { x, y } = blocked ? hit.contact : hit.impact;
+        onHit?.({ x, y, victim: target.side, life: target.life, lethal: target.hp === 0, blocked });
     }
+    if (healPending) applyHeals();
     for (const fighter of combat.fighters) {
         if (combat.hasFloorSpike) advanceSpike(fighter, now, onHit);
         fighter.previousPose = fighter.pose;

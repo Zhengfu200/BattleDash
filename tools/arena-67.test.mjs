@@ -37,6 +37,8 @@ test('both spawn markers match the relay and stand on clear native floor', () =>
 
 test('editable Arena 67 export matches the bundled objects plus one Platformer Start Pos', () => {
     const exported = decodeLevel(map('BD-Arena-67.gdlvl'));
+    assert.equal(transfer.audio, 14, 'Arena 67 uses Electrodynamix');
+    assert.match(exported.xml, new RegExp(`<k>k8</k><i>${transfer.audio}</i>`));
     assert.ok(exported.raw.startsWith(transfer.source));
     assert.deepEqual(exported.objects.slice(0, -1), objects);
     const start = exported.objects.at(-1);

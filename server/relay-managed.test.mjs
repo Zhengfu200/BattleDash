@@ -70,7 +70,7 @@ test('only the host can select a bundled arena and ready state follows the curre
     t.after(() => [host, guest, replacement].forEach(seat => seat.udp.close()));
 
     let room = 0n;
-    const tick = async (seat, { version = 20, epoch = 0, loadedMap = 0xffffffff, selection = 0xffffffff, ready = false, leave = false } = {}) => {
+    const tick = async (seat, { version = 22, epoch = 0, loadedMap = 0xffffffff, selection = 0xffffffff, ready = false, leave = false } = {}) => {
         const update = Buffer.alloc(264);
         update.write('BD02');
         update.writeUInt32LE(++seat.seq, 4);
@@ -99,7 +99,7 @@ test('only the host can select a bundled arena and ready state follows the curre
     room = initial.room;
     assert.equal(initial.epoch, 1);
     assert.equal(initial.map, 0);
-    assert.equal((await tick(guest, { version: 19 })).phase, 7);
+    assert.equal((await tick(guest, { version: 21 })).phase, 7);
     assert.equal((await tick(guest, { epoch: 1, selection: 1 })).map, 0);
     assert.equal((await tick(host, { epoch: 1, selection: 3 })).map, 0, 'unknown map ID is rejected');
     assert.equal((await tick(host, { epoch: 1, loadedMap: 0, ready: true })).ready, 1);

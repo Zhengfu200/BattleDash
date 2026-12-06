@@ -19,7 +19,6 @@ namespace {
 constexpr float Turn = std::numbers::pi_v<float> * 2.f;
 constexpr float FlashSeconds = 0.17f;
 constexpr float SparkSeconds = 0.34f;
-constexpr float BlockSeconds = 0.40f;
 constexpr float BreakSeconds = 0.64f;
 
 bool playStockDeath(CCNode* layer, CombatHit const& hit, CubeAppearance const& appearance) {
@@ -120,32 +119,6 @@ void drawSparks(CCDrawNode& layer, CCPoint center, float age, float seed) {
     }
 }
 
-void drawBlock(CCDrawNode& layer, CCPoint contact, float age, float seed) {
-    float const progress = age / BlockSeconds;
-    float const alpha = 1.f - std::clamp((age - 0.07f) / (BlockSeconds - 0.07f), 0.f, 1.f);
-    float const travel = progress * (2.f - progress);
-    ccColor4F const transparent{0.f, 0.f, 0.f, 0.f};
-    auto const gold = faded(1.f, 0.74f, 0.25f, 0.92f * alpha);
-    auto const white = faded(1.f, 0.98f, 0.86f, alpha);
-    layer.drawCircle(contact, 5.f + 28.f * travel, transparent, 1.45f * alpha, gold, 32);
-    layer.drawCircle(contact, 3.f + 19.f * travel, transparent, 1.05f * alpha, white, 32);
-
-    float const flash = std::max(0.f, 1.f - age / 0.12f);
-    if (flash > 0.f) {
-        CCPoint diamond[]{contact + CCPoint{-8.f * flash, 0.f}, contact + CCPoint{0.f, -5.f * flash},
-            contact + CCPoint{8.f * flash, 0.f}, contact + CCPoint{0.f, 5.f * flash}};
-        layer.drawPolygon(diamond, 4, faded(1.f, 0.99f, 0.88f, flash), 0.f, transparent);
-    }
-    for (int i = 0; i < 7; ++i) {
-        auto const ray = direction(seed + Turn * i / 7.f);
-        float const distance = 4.f + (18.f + 8.f * (i % 3)) * travel;
-        auto const tail = contact + ray * distance + CCPoint{0.f, -6.f * progress * progress};
-        auto const tip = tail + ray * (7.f * alpha);
-        layer.drawSegment(tail, tip, 1.1f * alpha, gold);
-        layer.drawDot(tip, 1.4f * alpha, white);
-    }
-}
-
 void drawShards(CCDrawNode& layer, CCPoint center, float age, float seed, SpawnSide victim) {
     float const progress = age / BreakSeconds;
     auto const tint = victim == SpawnSide::Left ? faded(0.37f, 0.9f, 1.f, 1.f - progress)
@@ -187,12 +160,13 @@ void ArenaHitEffects::update(std::span<CombatHit const> hits, std::array<Fighter
         return std::chrono::duration<float>(now - active.start).count();
     };
     for (auto const& hit : hits) {
-        bool const showShards = !hit.blocked() && hit.lethal() && !playStockDeath(m_deathLayer, hit,
+        if (hit.blocked()) continue;
+        bool const showShards = hit.lethal() && !playStockDeath(m_deathLayer, hit,
             fighters[static_cast<std::size_t>(hit.victim())].appearance);
         m_active.push_back({hit, now, showShards});
     }
     std::erase_if(m_active, [&](ActiveHit const& active) {
-        float const duration = active.hit.blocked() ? BlockSeconds : (active.hit.lethal() ? BreakSeconds : SparkSeconds);
+        float const duration = active.hit.lethal() ? BreakSeconds : SparkSeconds;
         return ageOf(active) >= duration;
     });
     m_layer->clear();
@@ -202,10 +176,6 @@ void ArenaHitEffects::update(std::span<CombatHit const> hits, std::array<Fighter
         float const age = ageOf(active);
         float const seed = Turn * static_cast<float>(hit.id % 11) / 11.f;
         CCPoint const impact{hit.x, hit.y};
-        if (hit.blocked()) {
-            drawBlock(*m_layer, impact, age, seed);
-            continue;
-        }
         if (age < FlashSeconds) {
             auto const& fighter = fighters[static_cast<std::size_t>(hit.victim())];
             bool const follow = !hit.lethal() && hit.life == fighter.life && fighter.cube && fighter.cube->isVisible();
