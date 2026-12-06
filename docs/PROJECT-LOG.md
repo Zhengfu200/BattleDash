@@ -195,3 +195,52 @@ BattleDash `v0.15.0` 面向 Windows x64、Geometry Dash `2.2091` 和 Geode `6.1.
 - 目标为 `Zhengfu200/BattleDash` 的 `main` 分支和 `v0.20.1` 标签。按用户要求选择 `build/windows-2.2091/battledash.multiplayer.geode` 作为唯一上传的 Release 附件，可直接放入 `geode/mods`。
 - 重新运行房间、托管中继和地图工具的 35 项测试，全部通过。复核安装包为 35,834,215 字节，SHA-256 与上次双开安装包一致。发布后需从 GitHub 下载复核。
 - 发布完成：`v0.20.1` 标签对应 `3c63b19`，已在 GitHub 标记为 Latest。通过公开下载链接取回唯一上传的 `battledash.multiplayer.geode`，大小为 35,834,215 字节，SHA-256 为 `547b62e115fe0d5d3d91e569af23d13b2111019905b04c4746a28de51c34fdba`，与本地双开版本及 GitHub 记录一致。
+
+## 2026-12-06｜第二张社区竞技场候选：The Vermin Queen
+
+- 推荐 [The Vermin Queen（113710225，YoReid）](https://gdbrowser.com/113710225) 的 **Colosseum**，只截取横向斗兽场，不移植整个 Platformer。查看[作者实录 2:00 的章节入口](https://www.youtube.com/watch?v=bM0v6sJHByM&t=120s)，约 2:06 可看到完整场地：连续的中央石地板、左右台阶状带刺边缘及拱廊背景。关卡页核对了名称、作者、ID 与 Platformer 类型。
+- 适配方向：与 BD Grand Arena 的多层平台区分，做成以地面交锋为主的紧凑地图。保留石地板和静态美术，给左右等距的出生点留出安全承托；首版去掉 Boss、攻击、流程触发和原版 Orb 特殊逻辑，清掉出生附近的尖刺。可在两侧补对称低台供跳斩绕行，中央不设占点，沿用当前击杀计分。
+- 本轮只更新日志，未导入、裁切或改动关卡、游戏源码与存档。待确认改编及随包发布授权、取得可编辑副本、核对裁切边界和触发器依赖；原型须双端交换出生边，检查复活安全、回到交战区的距离和边缘致死计分。
+
+## 2026-12-06｜The Vermin Queen 素材与授权核对
+
+- 只读查询 `https://gdbrowser.com/api/level/113710225`，确认 `The Vermin Queen`、`YoReid`、`Plat`；普通和带 `download` 参数的响应均未提供可验证的复制状态。未找到明确覆盖改编和随 BattleDash 随包分发的作者公开授权。关卡可在线游玩或允许复制，即使得到确认，也不能当作随包分发授权。本次没有联系作者或保存远程关卡数据。
+- 递归检查工作区的 `.gdlvl`，只有 Grand Arena 原图和成品，尚无 `The Vermin Queen.gdlvl`。检查本地 GD 2.2091 可执行文件，确认含原版 `Export Level` 字样；本次未启动游戏、确认复制按钮或操作存档。下一步由用户提供从 **My Levels → Export Level** 得到的原作可编辑副本，或作者直接提供的等效文件，并确认作者允许改编与随模组发布。
+- 只读对照 `maps/grand-arena/README.md`、`tools/community-arena.mjs`、`src/ArenaMaps.cpp`、`src/MatchClient.hpp` 和 `mod.json`：旧生成器绑定 Grand Arena 原始文件，不直接套用固定裁切规则；新图先做独立离线成品，再接入内置地图编号和包内资源。运行 `node --test tools/community-arena.test.mjs`，现有地图生成器 4 项基线测试通过；不代表新地图已有成品或通过测试。待收到授权与源文件后核对实际对象、裁切边界、出生承托和触发器依赖，再安排双端实机验收。
+
+## 2026-12-06｜v0.21.0 内置 BD Vermin Colosseum
+
+- 用户提供 `The Vermin Queen 2.gdlvl` 并确认已取得 YoReid 同意。副本来源字段对应 `113710225`，SHA-256 为 `3c52961cdf2f3db107856c5af934558e62be9819e470167543b09e7974645396`。`tools/vermin-colosseum.mjs` 使用独立裁切规则，取原编辑器范围 `x=12090..13020, y=570..1110`，平移 `(-12045,-600)`。保留 250 个石地板美术对象和 536 个树木对象，重绘静态拱廊，添加镜像低台和封闭边界。成品共 1,156 个对象，不包含 Boss、特殊 Orb 或原作伤害机关。原始副本保持原哈希。
+- `src/Arena.cpp`、`src/ArenaMaps.cpp`、`src/MatchClient.cpp`、`server/arena-room.mjs` 和 `mod.json` 将地图接入准备页及打包资源。中继和客户端使用同一对世界重生点 `(180,225)`、`(840,225)`。竞技场协议版本为 18。可编辑成品、内置资源和离线报告位于 `maps/vermin-colosseum/`。选图与验收步骤见 `docs/LAN-SETUP.md`。
+- 生成器离线验证通过，检查原版压缩格式、普通 Cube Platformer、承托、镜像碰撞和装饰无碰撞。将旧的 280 字节试验版 Orb 测试夹具更新为当前 264 字节协议。中继、UDP 联机和旧地图生成器共 36 项测试通过。Windows Release 和 Geode 打包成功，包内有两张社区地图资源。`.geode` SHA-256 为 `c58fa6081eb248a6740ff0e73b6d56a9bbc10fe74d7fc627f308e35a3823f7d8`。
+- 本机隔离房主首次启动缺少 Geode Loader 资源，复用既有 v6.1.0 测试资源后启动成功。实际画面确认 BattleDash 主菜单、LAN Rooms 与 Ready Room，房主成功建房。用户按 Esc 停止桌面自动操作。尚未确认新图选项和客机进房，双端载入、出生、低台手感与重赛待实机验收。房主日志为 `.tools/game-v621-colosseum-Host/geode/logs/Geode 2026-12-06 14.49.24.log`。
+
+## 2026-12-06｜启动斗兽场客机
+
+- 按用户要求从 `.tools/game-v621-colosseum-Guest` 启动独立客机档案，用于同机双开验收。确认现有房主与新客机的 Geometry Dash 窗口均可响应，客机日志 `Geode 2026-12-06 14.52.19.log` 确认加载 BattleDash v0.21.0。待验收客机进房、双端开局和地图碰撞。
+
+## 2026-12-06｜v0.21.1 移除 BD Vermin Colosseum
+
+- 按用户要求从选图、客户端加载、联机中继和 `mod.json` 资源中移除 BD Vermin Colosseum，只保留 **BattleDash Arena** 和 **BD Grand Arena**。更新 `src/Arena.cpp`、`src/ArenaMaps.cpp`、`src/MatchClient.cpp`、`src/MatchClient.hpp`、`server/arena-room.mjs` 与使用说明。竞技场协议升至 19，避免与仍有该图的 v0.21.0 混用；中继拒绝已撤下的地图编号 2。
+- 改编成品、生成器及两端的旧地图缓存已从活动路径撤下，移入 Git 忽略的 `.tools/retired-v0210-map/`。用户提供的原始 `.gdlvl` 和正式 Steam 游戏存档未改动。两套关闭的隔离测试实例已换装 v0.21.1，未启动游戏。
+- Windows Release/Geode 打包通过，34 项自动测试通过（包括旧协议拒绝、已撤地图编号拒绝、Grand Arena 正常切换）。检查 `.geode` 仅含 Grand Arena 的关卡资源，DLL 无撤下地图名称，中继脚本与源码一致。发行包 `build/release/BattleDash-v0.21.1-windows-x64.zip`；内含 `.geode` SHA-256 `df5ff1640c001bd5a1d962b315078db5a7335d3453a3716a19fd99aad34e6e7c`。待实机核对 **Change Map** 只显示两项及双端开局。
+
+## 2026-12-06｜The Vermin Queen 2 对战地图规划
+
+- 新建 [The Vermin Queen 2 对战地图方案](https://chatgpt.com/space/page_71e7538183e48191a3fe3f3ad7a9f24f)。记录随模组打包、双方重生点以及逐类验证 Orb 和 Portal 的要求。上次斗兽场裁切去掉了机关，且已从 v0.21.1 撤下，本次先确认适配整图还是集中竞技场。
+- 核对附件存在和简报保存。已开始只读调查原版对象及其对局依赖。本轮未实施，待确认地图范围、逐类触发行为及双端实机验收。
+
+## 2026-12-06｜v0.22.0 内置 BD Arena 67
+
+- 根据本次附件 `BD arena 67.gdlvl` 改编，原始文件 SHA-256 为 `ffbe6bd1c2495578cf299def745910cf7c5d1e85ad11808517a8f8244aa23bb8`。`tools/arena-67.mjs` 保留原平台模式、全部 301 个原玩法及美术对象。5 颗 Orb 开启原生重复激活，4 道重力 Portal 和 18 个 Pad 保留类型、位置与属性。模组内去掉编辑器 Start Pos，增加青橙出生标记。编辑器出生为 `(1695,375)`、`(2685,405)`，转换成游戏世界坐标后为 `(1695,465)`、`(2685,495)`，分别位于两侧有承托且远离触发物的地面。`maps/arena-67/` 含可编辑 `.gdlvl` 和包内资源。
+- `src/ArenaMaps.cpp`、`src/Arena.cpp`、`src/MatchClient.*`、`server/arena-room.mjs` 和 `mod.json` 接入地图编号 2。协议升至 20。增加倒置重力下的远端角色和阵营标记显示、跳跃方向及复活重力还原。地图机关仍由 GD 本地原生物理处理。
+- Windows Release 构建与 Geode 打包通过，38 项自动测试通过，覆盖对象保留、出生承托、两端选图与中继复活。核对包内地图及中继脚本与工作区一致，`.geode` SHA-256 为 `1e47b53bbc81cdebedc0a773a124b20f448dadc9e0738e0dd4b91be164c5921c`。两个隔离实例均换装并启动。实机确认房主菜单有第三张图，能选中 `BD Arena 67` 并准备。用户按 Esc 停止电脑操作时尚未完成客机进房。双端实际出生、击杀复活、逐类 Orb/Pad 重复触发和两种重力 Portal 的表现待验收。
+
+## 2026-12-06｜重新打开 Arena 67 客机窗口
+
+- 房主实例仍在运行，使用现有 `.tools/game-v621-colosseum-Guest/BattleDashColosseumGuest.exe` 打开独立客机。检查到两个 Geometry Dash 窗口均可响应。客机进房、双端开局和机关验收仍待进行。
+
+## 2026-12-06｜GitHub v0.22.0 发布准备
+
+- 目标为 `Zhengfu200/BattleDash` 的 `main` 分支及 `v0.22.0` 标签。补齐远端 v0.20.1 记录，更新 `README.md` 和 `docs/LAN-SETUP.md` 的安装、选图和实机验收说明。以包含 BD Arena 67 的 `build/windows-2.2091/battledash.multiplayer.geode` 作为直接安装附件。
+- 复跑 38 项自动测试并重新生成 Windows Release 模组包。比对包内清单、DLL、两份地图资源和三个中继脚本，均与本地文件一致。安装包大小为 35836464 字节，SHA-256 为 `e659253f798c23874578702aed3de3c8b1de03e99a9f841ad1f99578043b1ce8`。双端进图、复活和逐类机关表现沿用上节待验收项。

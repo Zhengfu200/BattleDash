@@ -33,6 +33,8 @@ const mapSelectionOffset = mapOffset + 4;
 const bundledArenaVersion = 14;
 const nativeCollisionArenaVersion = 15;
 const doubleJumpArenaVersion = 17;
+const retiredMapArenaVersion = 19;
+const currentArenaVersion = 20;
 const floorSpikeArenaVersion = 11;
 const mapsArenaVersion = 12;
 const killScoreArenaVersion = 13;
@@ -60,14 +62,13 @@ const winScore = 10;
 const phase = { waiting: 1, loading: 2, countdown: 3, playing: 4, noRoom: 5, full: 6, wrongArena: 7, closed: 8, finished: 10 };
 const invisible = Buffer.alloc(packetSize - avatarOffset);
 invisible.writeUInt32LE(1, 12);
-// IDs match ArenaMapId in MatchClient.hpp. Grand Arena's editor coordinates
-// receive the same +90 Y offset as the packaged level.
-export const bundledArenaSpawns = [undefined, [[270, 315], [1200, 315]]];
+// IDs match ArenaMapId in MatchClient.hpp. These are world coordinates from the packaged maps.
+export const bundledArenaSpawns = [undefined, [[270, 315], [1200, 315]], [[1695, 465], [2685, 495]]];
 
 function newCombat(version, mapId = 0) {
     const hasDefaultSpike = mapId === 0 &&
         [floorSpikeArenaVersion, mapsArenaVersion, killScoreArenaVersion, bundledArenaVersion,
-            nativeCollisionArenaVersion, doubleJumpArenaVersion].includes(version);
+            nativeCollisionArenaVersion, doubleJumpArenaVersion, retiredMapArenaVersion, currentArenaVersion].includes(version);
     return createCombat(hasDefaultSpike, bundledArenaSpawns[mapId]);
 }
 
@@ -75,10 +76,12 @@ function inLobby(room) {
     return room.lobby && !room.lobby.started;
 }
 
-function validAvatar(packet) {
+function validAvatar(packet, version) {
     const icon = packet.readUInt32LE(48);
+    const flags = packet.readUInt32LE(60);
     return Math.abs(packet.readFloatLE(36)) <= 10000 && Math.abs(packet.readFloatLE(40)) <= 10000 &&
-        Math.abs(packet.readFloatLE(44)) <= 1e7 && icon >= 1 && icon <= 1000 && packet.readUInt32LE(60) <= 1;
+        Math.abs(packet.readFloatLE(44)) <= 1e7 && icon >= 1 && icon <= 1000 &&
+        (flags <= 1 || (version >= currentArenaVersion && flags === 3));
 }
 
 function startHitHistory() {
@@ -168,9 +171,7 @@ export function createArenaRoom(socket, isNewer, { localHostOnly = false } = {})
             socket.send(response, sender.port, sender.address, () => {});
             return true;
         }
-        // A v16 client needs its original reply size to display the version error.
-        const legacyOrbClient = packet.length === mapPacketSize + 16 && packet.readUInt32LE(24) === 16;
-        const withMap = packet.length === mapPacketSize || legacyOrbClient;
+        const withMap = packet.length === mapPacketSize;
         const withShield = withMap || packet.length === shieldPacketSize;
         const withNetwork = withShield || packet.length === networkPacketSize;
         const withLobby = withNetwork || packet.length === lobbyPacketSize;
@@ -192,7 +193,7 @@ export function createArenaRoom(socket, isNewer, { localHostOnly = false } = {})
         if (localHostOnly && role === hostRole && sender.address !== '127.0.0.1') return true;
         if (!session || !version || (role !== hostRole && role !== guestRole) ||
             flags > (withNetwork ? connectionLost : leave) ||
-            wantsReady > 1 || !validAvatar(packet)) return true;
+            wantsReady > 1 || !validAvatar(packet, version)) return true;
 
         expire(now);
         const side = role === hostRole ? 0 : 1;
@@ -269,10 +270,6 @@ export function createArenaRoom(socket, isNewer, { localHostOnly = false } = {})
             socket.send(response, sender.port, sender.address, () => {});
         }
 
-        if (legacyOrbClient) {
-            reply(phase.wrongArena, knownRoom);
-            return true;
-        }
         const previous = room?.players[side];
         const currentMember = previous?.session === session && previous.endpoint === endpoint;
         if (flags === leave || flags === connectionLost) {
@@ -327,7 +324,8 @@ export function createArenaRoom(socket, isNewer, { localHostOnly = false } = {})
         if (inLobby(room)) {
             if (knownRoom === room.id && packet.readUInt32LE(lobbyEpochOffset) === room.lobby.epoch) {
                 const selection = withMap ? packet.readUInt32LE(mapSelectionOffset) : room.mapId;
-                if (side === 0 && selection < bundledArenaSpawns.length && selection !== room.mapId) {
+                const mapCount = room.version >= currentArenaVersion ? bundledArenaSpawns.length : 2;
+                if (side === 0 && selection < mapCount && selection !== room.mapId) {
                     room.mapId = selection;
                     room.lobby.epoch = (room.lobby.epoch + 1) >>> 0 || 1;
                     for (const player of room.players) if (player) player.lobbyReady = false;

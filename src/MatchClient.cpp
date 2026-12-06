@@ -105,7 +105,8 @@ static_assert(offsetof(RoomUpdate, requestedMap) == 260);
 
 bool reasonable(AvatarState const& peer) {
     return std::abs(peer.x) <= 10000 && std::abs(peer.y) <= 10000 && std::isfinite(peer.rotation) &&
-        peer.icon >= 1 && peer.icon <= 1000 && peer.flags <= AvatarState::Visible;
+        peer.icon >= 1 && peer.icon <= 1000 && (peer.flags == 0 || peer.flags == AvatarState::Visible ||
+            peer.flags == (AvatarState::Visible | AvatarState::Inverted));
 }
 
 bool reasonable(CombatHit const& hit) {
@@ -213,7 +214,7 @@ void MatchClient::tick(std::uint32_t readyRound, AvatarState local, std::uint32_
             reply.shieldMs > ShieldDurationMs || reply.peerShieldMs > ShieldDurationMs ||
             reply.shieldCooldownMs > ShieldCooldownMs ||
             reply.peerRttMs > MaxRttMs || reply.peerSilenceMs > RelayDisconnectMs ||
-            reply.map > ArenaMapId::GrandArena ||
+            reply.map > ArenaMapId::Arena67 ||
             reply.closeReason > RoomCloseReason::LocalExpired ||
             (reply.phase != RoomPhase::Closed && reply.closeReason != RoomCloseReason::None) ||
             !std::ranges::all_of(reply.hits, [](CombatHit const& hit) { return reasonable(hit); }) ||
@@ -319,7 +320,7 @@ void MatchClient::markMapLoaded(ArenaMapId map) {
 }
 
 void MatchClient::requestMap(ArenaMapId map) {
-    if (m_role != RoomRole::Host || m_phase != RoomPhase::Waiting || map > ArenaMapId::GrandArena || map == m_map) return;
+    if (m_role != RoomRole::Host || m_phase != RoomPhase::Waiting || map > ArenaMapId::Arena67 || map == m_map) return;
     m_requestedMap = map;
     m_lobbyReadyRequested = false;
     m_nextSend = {};

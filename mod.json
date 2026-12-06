@@ -3,7 +3,7 @@
     "gd": { "win": "2.2091" },
     "id": "battledash.multiplayer",
     "name": "BattleDash",
-    "version": "v0.20.1",
+    "version": "v0.22.0",
     "developer": "BattleDash",
     "description": "Duel in two-player LAN matches on arenas included with BattleDash.",
     "resources": {
@@ -13,7 +13,8 @@
             "resources/relay/relay.mjs",
             "resources/relay/arena-room.mjs",
             "resources/relay/arena-combat.mjs",
-            "maps/grand-arena/BD-Grand-Arena-v1.transfer.json"
+            "maps/grand-arena/BD-Grand-Arena-v1.transfer.json",
+            "maps/arena-67/BD-Arena-67.transfer.json"
         ]
     },
     "settings": {

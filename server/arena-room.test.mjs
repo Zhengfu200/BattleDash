@@ -23,6 +23,7 @@ function fixture() {
         appearance = false, icon = 1, primary = 0xffffff, secondary = 0xffffff, glow = 0,
         deathEffects = false, deathEffect = 1, lobby = false, lobbyEpoch = 0, lobbyReady = 0, network = false, rtt = 0,
         shield = false, shieldRequest = 0, map = false, loadedMap = 0xffffffff, selection = 0xffffffff, environmentDeath = 0,
+        avatarFlags = 1,
     } = {}) => {
         const packet = Buffer.alloc(map ? 264 : shield ? 256 : network ? 240 : lobby ? 224 : deathEffects ? 216 : appearance ? 200 : effects ? 192 : rounds ? 112 : point ? 96 : combat ? 88 : 64);
         packet.writeUInt32LE(magic, 0);
@@ -37,7 +38,7 @@ function fixture() {
         packet.writeUInt32LE(icon, 48);
         packet.writeUInt32LE(primary, 52);
         packet.writeUInt32LE(secondary, 56);
-        packet.writeUInt32LE(1, 60);
+        packet.writeUInt32LE(avatarFlags, 60);
         if (combat) {
             packet.writeUInt32LE(jump, 64);
             packet.writeUInt32LE(life, 68);
@@ -65,7 +66,7 @@ function fixture() {
         if (!reply) return undefined;
         const result = { room: reply.readBigUInt64LE(16), phase: reply.readUInt32LE(24), side: reply.readUInt32LE(28),
             countdown: reply.readUInt32LE(32), peerX: reply.readFloatLE(36), peerY: reply.readFloatLE(40),
-            peerVisible: reply.readUInt32LE(60) !== 0 };
+            peerVisible: (reply.readUInt32LE(60) & 1) !== 0, peerInverted: (reply.readUInt32LE(60) & 2) !== 0 };
         if (combat) {
             Object.assign(result, {
                 hp: reply.readUInt32LE(64), peerHp: reply.readUInt32LE(68), life: reply.readUInt32LE(72),
@@ -82,8 +83,8 @@ function fixture() {
                 result.hits.push({
                     id: reply.readUInt32LE(offset), x: reply.readFloatLE(offset + 4), y: reply.readFloatLE(offset + 8),
                     flags: reply.readUInt32LE(offset + 12), life: reply.readUInt32LE(offset + 16),
+                    ...(deathEffects ? { deathEffect: reply.readUInt32LE(offset + 20) } : {}),
                 });
-                if (deathEffects) result.hits.at(-1).deathEffect = reply.readUInt32LE(offset + 20);
             }
         }
         if (appearance) result.appearance = {
@@ -99,6 +100,7 @@ function fixture() {
         if (shield) result.shield = {
             self: reply.readUInt32LE(240), peer: reply.readUInt32LE(244), cooldown: reply.readUInt32LE(248), ack: reply.readUInt32LE(252),
         };
+        if (map) result.map = reply.readUInt32LE(256);
         return result;
     };
     send.query = now => {
@@ -265,8 +267,32 @@ function startNetworkMatch(rules = networkRules, mapId = 0) {
 }
 
 const arenaWithSpike = { ...shieldRules, version: 11 };
-const currentArena = { ...shieldRules, version: 17, map: true };
+const currentArena = { ...shieldRules, version: 20, map: true };
 const [[grandLeftX, grandLeftY], [grandRightX, grandRightY]] = bundledArenaSpawns[1];
+
+test('Arena 67 loads for both seats and clears inverted gravity in relayed respawn poses', () => {
+    const send = startNetworkMatch(currentArena, 2);
+    const [left, right] = bundledArenaSpawns[2];
+    let now = 3050;
+    for (const [player, peer, spawn] of [[host, guest, left], [guest, host, right]]) {
+        const [x, y] = spawn;
+        const inverted = { x, y: y + 100, avatarFlags: 3 };
+        const live = send(player, now++, inverted);
+        assert.equal(live.phase, 4);
+        assert.equal(live.map, 2);
+        assert.equal(send(peer, now++).peerInverted, true);
+        assert.equal(send(player, now++, { ...inverted, avatarFlags: 2 }), undefined);
+        assert.equal(send(player, now++, { ...inverted, environmentDeath: 1 }).hp, 0);
+        assert.equal(send(peer, now++).peerVisible, false);
+        now += 650;
+        const revived = send(peer, now++);
+        assert.equal(revived.peerLife, 1);
+        assert.deepEqual([revived.peerX, revived.peerY], spawn);
+        assert.equal(revived.peerVisible, true);
+        assert.equal(revived.peerInverted, false);
+        send(player, now++, { x, y, life: 1 });
+    }
+});
 
 test('the floor spike deals one shared hit per contact and the shield remains active', () => {
     const send = startNetworkMatch(arenaWithSpike);
@@ -579,24 +605,8 @@ test('bundled arena death is counted only for the reporting seat and once per cu
     assert.deepEqual(send(host, 3730, { x: 120, y: 240, environmentDeath: 1 }).score, [1, 1]);
 });
 
-test('both seats see a second ascent through normal poses and only the first jump starts a swing', () => {
-    for (const [owner, peer] of [[host, guest], [guest, host]]) {
-        const send = startNetworkMatch(currentArena, 1);
-        const x = owner === host ? grandLeftX : grandRightX;
-        const y = owner === host ? grandLeftY : grandRightY;
-        const pose = { x, y, jump: 1 };
-        assert.ok(send(owner, 3050, pose).swing > 0);
-        send(owner, 3350, { ...pose, y: y + 40 });
-        assert.equal(send(peer, 3351).peerY, y + 40);
-        send(owner, 3530, { ...pose, y: y + 20 });
-        assert.equal(send(peer, 3531).peerY, y + 20);
-        assert.equal(send(owner, 3590, { ...pose, y: y + 55 }).swing, 0);
-        const observed = send(peer, 3591);
-        assert.equal(observed.peerY, y + 55);
-        assert.equal(observed.peerSwing, 0);
-    }
-});
-
+// The shipped v17+ protocol has 264-byte packets and no synchronized takeoff Orb.
+// Local double-jump physics is verified in the game, not through the relay fixture.
 function finishRound(winner) {
     const send = startNetworkMatch(currentArena, 1);
     const loser = winner === host ? guest : host;

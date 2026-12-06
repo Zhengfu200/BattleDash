@@ -10,7 +10,7 @@ namespace battledash {
 
 enum class SpawnSide : std::uint32_t { Left, Right };
 enum class RoomRole : std::uint32_t { Host = 1, Guest };
-enum class ArenaMapId : std::uint32_t { Classic, GrandArena, None = 0xffffffffu };
+enum class ArenaMapId : std::uint32_t { Classic, GrandArena, Arena67, None = 0xffffffffu };
 enum class RoomPhase : std::uint32_t {
     Connecting, Waiting, Loading, Countdown, Playing, NoRoom, Full, WrongArena, Closed, Timeout, Finished,
 };
@@ -59,6 +59,7 @@ struct AvatarState {
     std::uint32_t flags = 0;
 
     static constexpr std::uint32_t Visible = 1;
+    static constexpr std::uint32_t Inverted = 2;
 };
 
 inline constexpr std::uint32_t MaxHealth = 4;

@@ -32,7 +32,7 @@ namespace {
 
 constexpr char ArenaSpawnKey[] = "battledash.multiplayer/arena-spawn";
 constexpr char ArenaMatchKey[] = "battledash.multiplayer/arena-match";
-constexpr int ArenaVersion = 17;
+constexpr int ArenaVersion = 20;
 bool openRoomBrowserOnReturn = false;
 constexpr int TileSize = 30;
 constexpr int SolidBlock = 1;
@@ -274,13 +274,13 @@ CCDrawNode* makeTeamMarker(SpawnSide side) {
     return marker;
 }
 
-void poseTeamMarker(CCDrawNode* marker, CCNode* cube) {
+void poseTeamMarker(CCDrawNode* marker, CCNode* cube, bool inverted) {
     if (!marker) return;
     bool const visible = cube && cube->isVisible();
     marker->setVisible(visible);
     if (visible) {
         // Put the marker in front of the arena floor even when the Cube is grounded.
-        auto const world = cube->getParent()->convertToWorldSpace(cube->getPosition() + CCPoint{0.f, -22.f});
+        auto const world = cube->getParent()->convertToWorldSpace(cube->getPosition() + CCPoint{0.f, inverted ? 22.f : -22.f});
         marker->setPosition(marker->getParent()->convertToNodeSpace(world));
     }
 }
@@ -501,11 +501,11 @@ public:
 
 private:
     bool init(std::function<void(ArenaMapId)> choose) {
-        if (!Popup::init(278.f, 150.f)) return false;
+        if (!Popup::init(278.f, 188.f)) return false;
         m_choose = std::move(choose);
         setTitle("Choose Arena");
-        float y = 82.f;
-        for (auto const id : {ArenaMapId::Classic, ArenaMapId::GrandArena}) {
+        float y = 120.f;
+        for (auto const id : {ArenaMapId::Classic, ArenaMapId::GrandArena, ArenaMapId::Arena67}) {
             auto* button = CCMenuItemSpriteExtra::create(ButtonSprite::create(arenaMapName(id), 0.50f),
                 this, menu_selector(ArenaMapPicker::onChoose));
             button->setTag(static_cast<int>(id));
@@ -1367,7 +1367,8 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         auto* fields = m_fields.self();
         bool const grounded = m_player1->m_isOnGround;
         // Use native takeoff so buffered/held jumps work and walking off a step stays unarmed.
-        bool const tookOff = fields->grounded && !grounded && m_player1->m_yVelocity > 0.0;
+        auto const awayFromGround = m_player1->m_isUpsideDown ? -m_player1->m_yVelocity : m_player1->m_yVelocity;
+        bool const tookOff = fields->grounded && !grounded && awayFromGround > 0.0;
         fields->grounded = grounded;
         bool const airPress = fields->airPressPending;
         bool const mapOrbWon = fields->nativeOrbUsed;
@@ -1389,7 +1390,8 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         auto const position = m_player1->getPosition();
         auto const previousVelocity = m_player1->m_yVelocity;
         // The regular Cube's native yellow Orb uses the full m_yStart impulse.
-        m_player1->boostPlayer(static_cast<float>(m_player1->m_yStart));
+        auto const impulse = static_cast<float>(m_player1->m_yStart);
+        m_player1->boostPlayer(m_player1->m_isUpsideDown ? -impulse : impulse);
         m_player1->m_ringJumpedSincePress = true;
         m_player1->m_jumpBuffered = false;
         fields->canDoubleJump = false;
@@ -1419,6 +1421,7 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         if (!m_player1) return;
         m_player1->m_isDead = false;
         m_player1->releaseAllButtons();
+        if (m_player1->m_isUpsideDown) flipGravity(m_player1, false, true);
         m_player1->m_yVelocity = 0.0;
         m_player1->m_platformerXVelocity = 0.0;
         m_player1->setRotation(0.f);
@@ -1494,6 +1497,7 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
             avatar = {position.x, position.y, m_player1->getRotation(),
                 localAppearance.icon, localAppearance.primary, localAppearance.secondary,
                 m_player1->m_isDead || fields->defeated || !m_player1->isVisible() ? 0u : AvatarState::Visible};
+            if (avatar.flags && m_player1->m_isUpsideDown) avatar.flags |= AvatarState::Inverted;
         }
         match.tick(fields->ready ? fields->round : 0, avatar, fields->jump, fields->life,
             localAppearance.glow, fields->localDeathEffect, fields->environmentDeath);
@@ -1542,8 +1546,8 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
             playing && !fields->defeated ? match.selfFighter().shieldSecondsLeft() : 0.f);
         battledash::poseShieldRing(fields->remoteShield, fields->remote, otherSide,
             playing ? match.peerFighter().shieldSecondsLeft() : 0.f);
-        battledash::poseTeamMarker(fields->localTeamMarker, roomError ? nullptr : m_player1);
-        battledash::poseTeamMarker(fields->remoteTeamMarker, fields->remote);
+        battledash::poseTeamMarker(fields->localTeamMarker, roomError ? nullptr : m_player1, m_player1 && m_player1->m_isUpsideDown);
+        battledash::poseTeamMarker(fields->remoteTeamMarker, fields->remote, (match.peer().flags & AvatarState::Inverted) != 0);
         bool const showHealth = phase == RoomPhase::Countdown || playing || finished;
         if (showHealth) {
             fields->localHud.update(this, ownSide, size, localAppearance, match.selfFighter().health);
@@ -1583,6 +1587,7 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         remote->setPosition({current.x + (avatar.x - current.x) * blend, current.y + (avatar.y - current.y) * blend});
         auto const angle = remote->getRotation();
         remote->setRotation(snap ? avatar.rotation : angle + std::remainder(avatar.rotation - angle, 360.f) * blend);
+        remote->setScaleY((avatar.flags & battledash::AvatarState::Inverted) ? -1.f : 1.f);
         remote->setVisible(true);
     }
 };
