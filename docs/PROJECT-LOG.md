@@ -244,3 +244,4 @@ BattleDash `v0.15.0` 面向 Windows x64、Geometry Dash `2.2091` 和 Geode `6.1.
 
 - 目标为 `Zhengfu200/BattleDash` 的 `main` 分支及 `v0.22.0` 标签。补齐远端 v0.20.1 记录，更新 `README.md` 和 `docs/LAN-SETUP.md` 的安装、选图和实机验收说明。以包含 BD Arena 67 的 `build/windows-2.2091/battledash.multiplayer.geode` 作为直接安装附件。
 - 复跑 38 项自动测试并重新生成 Windows Release 模组包。比对包内清单、DLL、两份地图资源和三个中继脚本，均与本地文件一致。安装包大小为 35836464 字节，SHA-256 为 `e659253f798c23874578702aed3de3c8b1de03e99a9f841ad1f99578043b1ce8`。双端进图、复活和逐类机关表现沿用上节待验收项。
+- 源码提交 `08d9012` 已推送到 `main`。GitHub 的 [v0.22.0 Release](https://github.com/Zhengfu200/BattleDash/releases/tag/v0.22.0) 已发布并标记为 Latest，标签指向该源码提交。从 Release 重新下载 `.geode` 后核对 SHA-256 与本地包一致。
