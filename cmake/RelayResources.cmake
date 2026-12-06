@@ -28,6 +28,6 @@ battledash_fetch_resource("https://nodejs.org/dist/v${relay_node_version}/win-x6
     "${relay_node_binary}" "${relay_node_binary_sha}")
 battledash_fetch_resource("https://raw.githubusercontent.com/nodejs/node/v${relay_node_version}/LICENSE"
     "${relay_resources}/NODE-LICENSE.txt" "${relay_node_license_sha}")
-foreach(script relay arena-room arena-combat arena-control-point)
+foreach(script relay arena-room arena-combat)
     configure_file("${CMAKE_CURRENT_SOURCE_DIR}/server/${script}.mjs" "${relay_resources}/${script}.mjs" COPYONLY)
 endforeach()

@@ -38,12 +38,14 @@ struct RoomUpdate {
     std::array<std::uint32_t, 24> padding{};
     std::uint32_t glow = 0;
     std::uint32_t deathEffect = 0;
-    std::uint32_t reservedLobby = 0;
+    std::uint32_t environmentDeath = 0;
     std::uint32_t lobbyReady = 0;
     std::uint32_t rttMs = 0;
     std::array<std::uint32_t, 3> reservedNetwork{};
     std::uint32_t shieldRequest = 0;
     std::array<std::uint32_t, 3> reservedShield{};
+    ArenaMapId loadedMap = ArenaMapId::None;
+    ArenaMapId requestedMap = ArenaMapId::None;
 };
 
 struct RoomReply {
@@ -77,11 +79,13 @@ struct RoomReply {
     std::uint32_t peerShieldMs;
     std::uint32_t shieldCooldownMs;
     std::uint32_t shieldAck;
+    ArenaMapId map;
+    std::uint32_t reservedMap;
 };
 
 static_assert(std::endian::native == std::endian::little);
 static_assert(sizeof(AvatarState) == 28 && sizeof(CombatHit) == 24);
-static_assert(sizeof(RoomUpdate) == 256 && sizeof(RoomReply) == 256);
+static_assert(sizeof(RoomUpdate) == 264 && sizeof(RoomReply) == 264);
 static_assert(offsetof(RoomUpdate, avatar) == 36 && offsetof(RoomReply, peer) == 36);
 static_assert(offsetof(RoomUpdate, jump) == 64 && offsetof(RoomReply, health) == 64);
 static_assert(offsetof(RoomReply, score) == 88);
@@ -90,12 +94,14 @@ static_assert(offsetof(RoomUpdate, hitAck) == 108 && offsetof(RoomReply, hits) =
 static_assert(offsetof(RoomUpdate, glow) == 208 && offsetof(RoomReply, glow) == 208);
 static_assert(offsetof(RoomUpdate, deathEffect) == 212 && offsetof(CombatHit, deathEffect) == 20);
 static_assert(offsetof(RoomUpdate, lobbyEpoch) == 104 && offsetof(RoomReply, lobbyEpoch) == 108);
-static_assert(offsetof(RoomReply, lobbyPresentMask) == 216);
+static_assert(offsetof(RoomUpdate, environmentDeath) == 216 && offsetof(RoomReply, lobbyPresentMask) == 216);
 static_assert(offsetof(RoomUpdate, lobbyReady) == 220 && offsetof(RoomReply, lobbyReadyMask) == 220);
 static_assert(offsetof(RoomUpdate, rttMs) == 224 && offsetof(RoomReply, peerRttMs) == 224);
 static_assert(offsetof(RoomReply, closeReason) == 232);
 static_assert(offsetof(RoomUpdate, shieldRequest) == 240 && offsetof(RoomReply, shieldMs) == 240);
 static_assert(offsetof(RoomReply, shieldAck) == 252);
+static_assert(offsetof(RoomUpdate, loadedMap) == 256 && offsetof(RoomReply, map) == 256);
+static_assert(offsetof(RoomUpdate, requestedMap) == 260);
 
 bool reasonable(AvatarState const& peer) {
     return std::abs(peer.x) <= 10000 && std::abs(peer.y) <= 10000 && std::isfinite(peer.rotation) &&
@@ -139,6 +145,8 @@ bool MatchClient::open(std::string_view ipv4, std::uint16_t port, RoomRole role,
     m_phase = RoomPhase::Connecting;
     m_closeReason = RoomCloseReason::None;
     m_lobby = {};
+    m_map = m_loadedMap = ArenaMapId::Classic;
+    m_requestedMap = ArenaMapId::None;
     m_lobbyReadyRequested = false;
     m_peer = {};
     m_selfFighter = m_peerFighter = {};
@@ -161,7 +169,7 @@ bool MatchClient::open(std::string_view ipv4, std::uint16_t port, RoomRole role,
 }
 
 void MatchClient::tick(std::uint32_t readyRound, AvatarState local, std::uint32_t jump, std::uint32_t life,
-    std::uint32_t glow, std::uint32_t deathEffect) {
+    std::uint32_t glow, std::uint32_t deathEffect, bool environmentDeath) {
     m_hits.clear();
     if (!m_socket.isOpen()) {
         return;
@@ -178,8 +186,10 @@ void MatchClient::tick(std::uint32_t readyRound, AvatarState local, std::uint32_
         RoomUpdate const update{
             Magic, sequence, m_session, m_room, m_arenaVersion, m_role, ready ? Ready : 0u, local, jump, life,
             {}, m_round.number, m_rematchRequested ? 1u : 0u, m_lobby.epoch, m_lastHit, {},
-            ready ? glow : 0u, ready ? deathEffect : 0u, 0, m_lobbyReadyRequested ? 1u : 0u,
-            static_cast<std::uint32_t>(std::lround(m_rttMs)), {}, m_pendingShield,
+            ready ? glow : 0u, ready ? deathEffect : 0u, ready && environmentDeath ? 1u : 0u,
+            m_lobbyReadyRequested ? 1u : 0u,
+            static_cast<std::uint32_t>(std::lround(m_rttMs)), {}, m_pendingShield, {},
+            m_loadedMap, m_requestedMap,
         };
         m_socket.send(std::as_bytes(std::span(&update, 1)));
         m_nextSend = now + 50ms;
@@ -203,6 +213,7 @@ void MatchClient::tick(std::uint32_t readyRound, AvatarState local, std::uint32_
             reply.shieldMs > ShieldDurationMs || reply.peerShieldMs > ShieldDurationMs ||
             reply.shieldCooldownMs > ShieldCooldownMs ||
             reply.peerRttMs > MaxRttMs || reply.peerSilenceMs > RelayDisconnectMs ||
+            reply.map > ArenaMapId::GrandArena ||
             reply.closeReason > RoomCloseReason::LocalExpired ||
             (reply.phase != RoomPhase::Closed && reply.closeReason != RoomCloseReason::None) ||
             !std::ranges::all_of(reply.hits, [](CombatHit const& hit) { return reasonable(hit); }) ||
@@ -226,7 +237,9 @@ void MatchClient::tick(std::uint32_t readyRound, AvatarState local, std::uint32_
             closeSocket();
             return;
         }
-        if (reply.lobbyEpoch != m_lobby.epoch) m_lobbyReadyRequested = false;
+        if (reply.lobbyEpoch != m_lobby.epoch || reply.map != m_map) m_lobbyReadyRequested = false;
+        m_map = reply.map;
+        if (m_requestedMap == m_map) m_requestedMap = ArenaMapId::None;
         m_lobby = {reply.lobbyEpoch, reply.lobbyPresentMask, reply.lobbyReadyMask};
         if (reply.round.number != m_round.number) {
             m_deadline = {};
@@ -295,10 +308,21 @@ float MatchClient::shieldCooldownProgress() const {
 }
 
 void MatchClient::setLobbyReady(bool ready) {
-    if (m_phase == RoomPhase::Waiting) {
+    if (m_phase == RoomPhase::Waiting && (!ready || (hasLoadedMap() && !mapChangePending()))) {
         m_lobbyReadyRequested = ready;
         m_nextSend = {};
     }
+}
+
+void MatchClient::markMapLoaded(ArenaMapId map) {
+    if (map == m_map) m_loadedMap = map;
+}
+
+void MatchClient::requestMap(ArenaMapId map) {
+    if (m_role != RoomRole::Host || m_phase != RoomPhase::Waiting || map > ArenaMapId::GrandArena || map == m_map) return;
+    m_requestedMap = map;
+    m_lobbyReadyRequested = false;
+    m_nextSend = {};
 }
 
 void MatchClient::requestRematch() {

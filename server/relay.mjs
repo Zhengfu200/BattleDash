@@ -125,18 +125,20 @@ if (values.managed) {
     });
 }
 
-socket.on('error', (error) => {
+function listenerFailure(error) {
     if (values.managed && (error.code === 'EADDRINUSE' || error.code === 'EACCES')) {
         console.log('BATTLEDASH_RELAY_PORT_UNAVAILABLE');
     }
     console.error(`BattleDash relay: ${error.message}`);
     process.exitCode = 1;
     socket.close();
-});
+}
+
+socket.on('error', listenerFailure);
 
 socket.on('listening', () => {
-    if (values.managed) console.log('BATTLEDASH_RELAY_READY');
     const address = socket.address();
+    if (values.managed) console.log('BATTLEDASH_RELAY_READY');
     console.log(`BattleDash relay listening at ${address.address}:${address.port} (UDP)`);
 });
 

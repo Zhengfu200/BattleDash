@@ -1,7 +1,6 @@
 import { randomBytes } from 'node:crypto';
-import { acceptCombatInput, advanceCombat, combatAvatar, createCombat, shieldCooldownRemaining,
+import { acceptCombatInput, advanceCombat, combatAvatar, createCombat, reportEnvironmentDeath, shieldCooldownRemaining,
     shieldRemaining, swingRemaining } from './arena-combat.mjs';
-import { advanceControlPoint, createControlPoint } from './arena-control-point.mjs';
 
 const magic = 0x32304442; // BD02, little endian.
 const roomQueryMagic = 0x51524442; // BDRQ
@@ -11,7 +10,7 @@ const roomStatusSize = 32;
 const listing = { empty: 0, open: 1, full: 2, inMatch: 3 };
 const packetSize = 64;
 const combatPacketSize = 88;
-const controlPointPacketSize = 96;
+const scorePacketSize = 96;
 const roundPacketSize = 112;
 const hitOffset = 112;
 const hitSize = 20;
@@ -28,6 +27,15 @@ const lobbyPacketSize = deathPacketSize + 8;
 const networkPacketSize = lobbyPacketSize + 16;
 const shieldPacketSize = networkPacketSize + 16;
 const shieldOffset = networkPacketSize;
+const mapPacketSize = shieldPacketSize + 8;
+const mapOffset = shieldPacketSize;
+const mapSelectionOffset = mapOffset + 4;
+const bundledArenaVersion = 14;
+const nativeCollisionArenaVersion = 15;
+const doubleJumpArenaVersion = 17;
+const floorSpikeArenaVersion = 11;
+const mapsArenaVersion = 12;
+const killScoreArenaVersion = 13;
 const networkRttOffset = lobbyPacketSize;
 const peerSilenceOffset = networkRttOffset + 4;
 const closeReasonOffset = peerSilenceOffset + 4;
@@ -35,6 +43,7 @@ const maxRttMs = 5000;
 const lobbyEpochOffset = 104;
 const lobbyAckEpochOffset = 108;
 const lobbyPresenceOffset = deathPacketSize;
+const environmentDeathOffset = deathPacketSize;
 const lobbyReadyOffset = deathPacketSize + 4;
 const glowMask = 0x01ffffff;
 const lastStockDeathEffect = 20;
@@ -51,6 +60,16 @@ const winScore = 10;
 const phase = { waiting: 1, loading: 2, countdown: 3, playing: 4, noRoom: 5, full: 6, wrongArena: 7, closed: 8, finished: 10 };
 const invisible = Buffer.alloc(packetSize - avatarOffset);
 invisible.writeUInt32LE(1, 12);
+// IDs match ArenaMapId in MatchClient.hpp. Grand Arena's editor coordinates
+// receive the same +90 Y offset as the packaged level.
+export const bundledArenaSpawns = [undefined, [[270, 315], [1200, 315]]];
+
+function newCombat(version, mapId = 0) {
+    const hasDefaultSpike = mapId === 0 &&
+        [floorSpikeArenaVersion, mapsArenaVersion, killScoreArenaVersion, bundledArenaVersion,
+            nativeCollisionArenaVersion, doubleJumpArenaVersion].includes(version);
+    return createCombat(hasDefaultSpike, bundledArenaSpawns[mapId]);
+}
 
 function inLobby(room) {
     return room.lobby && !room.lobby.started;
@@ -74,8 +93,8 @@ function recordHit(history, hit) {
 function startNextRound(room) {
     room.round = { number: (room.round.number + 1) >>> 0 || 1, winner: 0, rematchMask: 0 };
     room.startAt = null;
-    room.combat = createCombat();
-    room.point = createControlPoint();
+    room.combat = newCombat(room.version, room.mapId);
+    room.scores = [0, 0];
     if (room.hits) room.hits = startHitHistory();
     for (const player of room.players) {
         player.loaded = false;
@@ -149,7 +168,10 @@ export function createArenaRoom(socket, isNewer, { localHostOnly = false } = {})
             socket.send(response, sender.port, sender.address, () => {});
             return true;
         }
-        const withShield = packet.length === shieldPacketSize;
+        // A v16 client needs its original reply size to display the version error.
+        const legacyOrbClient = packet.length === mapPacketSize + 16 && packet.readUInt32LE(24) === 16;
+        const withMap = packet.length === mapPacketSize || legacyOrbClient;
+        const withShield = withMap || packet.length === shieldPacketSize;
         const withNetwork = withShield || packet.length === networkPacketSize;
         const withLobby = withNetwork || packet.length === lobbyPacketSize;
         const withDeathEffects = withLobby || packet.length === deathPacketSize;
@@ -157,8 +179,8 @@ export function createArenaRoom(socket, isNewer, { localHostOnly = false } = {})
         const packetGlowOffset = withDeathEffects ? deathGlowOffset : glowOffset;
         const withHits = withAppearance || packet.length === hitPacketSize;
         const withRounds = withHits || packet.length === roundPacketSize;
-        const withControlPoint = withRounds || packet.length === controlPointPacketSize;
-        const withCombat = withControlPoint || packet.length === combatPacketSize;
+        const withScore = withRounds || packet.length === scorePacketSize;
+        const withCombat = withScore || packet.length === combatPacketSize;
         if ((!withCombat && packet.length !== packetSize) || packet.readUInt32LE(0) !== magic) return false;
         const sequence = packet.readUInt32LE(4);
         const session = packet.readBigUInt64LE(8);
@@ -206,9 +228,9 @@ export function createArenaRoom(socket, isNewer, { localHostOnly = false } = {})
                     response.writeUInt32LE(self.lastShieldRequest, shieldOffset + 12);
                 }
             }
-            if (match?.point) {
-                response.writeUInt32LE(match.point.scores[0], 88);
-                response.writeUInt32LE(match.point.scores[1], 92);
+            if (match?.scores) {
+                response.writeUInt32LE(match.scores[0], 88);
+                response.writeUInt32LE(match.scores[1], 92);
             }
             if (match?.round) {
                 response.writeUInt32LE(match.round.number, 96);
@@ -235,6 +257,7 @@ export function createArenaRoom(socket, isNewer, { localHostOnly = false } = {})
                 response.writeUInt32LE(guest ? 3 : 1, lobbyPresenceOffset);
                 response.writeUInt32LE((host.lobbyReady ? 1 : 0) | (guest?.lobbyReady ? 2 : 0), lobbyReadyOffset);
             }
+            if (match && withMap) response.writeUInt32LE(match.mapId, mapOffset);
             if (withNetwork) {
                 const opponent = match?.players[1 - side];
                 response.writeUInt32LE(opponent?.rttMs ?? 0, networkRttOffset);
@@ -246,6 +269,10 @@ export function createArenaRoom(socket, isNewer, { localHostOnly = false } = {})
             socket.send(response, sender.port, sender.address, () => {});
         }
 
+        if (legacyOrbClient) {
+            reply(phase.wrongArena, knownRoom);
+            return true;
+        }
         const previous = room?.players[side];
         const currentMember = previous?.session === session && previous.endpoint === endpoint;
         if (flags === leave || flags === connectionLost) {
@@ -267,11 +294,12 @@ export function createArenaRoom(socket, isNewer, { localHostOnly = false } = {})
             room = {
                 id: randomBytes(8).readBigUInt64LE() | 1n,
                 version, wireSize: packet.length, players: [null, null], startAt: null,
-                combat: withCombat ? createCombat() : null,
-                point: withControlPoint ? createControlPoint() : null,
+                combat: withCombat ? newCombat(version) : null,
+                scores: withScore ? [0, 0] : null,
                 round: withRounds ? { number: 1, winner: 0, rematchMask: 0 } : null,
                 hits: withHits ? startHitHistory() : null,
                 lobby: withLobby ? { epoch: 1, started: false } : null,
+                mapId: 0,
             };
         }
         if (room.version !== version || room.wireSize !== packet.length) {
@@ -285,7 +313,8 @@ export function createArenaRoom(socket, isNewer, { localHostOnly = false } = {})
         if (currentMember && !isNewer(sequence, previous.sequence)) return true;
 
         const member = previous ?? {
-            session, endpoint, loaded: false, lobbyReady: false, avatar: invisible, hitAck: 0, glow: 0, deathEffect: 0,
+            session, endpoint, address: sender.address, loaded: false, lobbyReady: false, avatar: invisible, hitAck: 0,
+            glow: 0, deathEffect: 0,
         };
         member.sequence = sequence;
         member.lastSeen = now;
@@ -297,7 +326,16 @@ export function createArenaRoom(socket, isNewer, { localHostOnly = false } = {})
         const peer = room.players[1 - side];
         if (inLobby(room)) {
             if (knownRoom === room.id && packet.readUInt32LE(lobbyEpochOffset) === room.lobby.epoch) {
-                member.lobbyReady = wantsReady === 1;
+                const selection = withMap ? packet.readUInt32LE(mapSelectionOffset) : room.mapId;
+                if (side === 0 && selection < bundledArenaSpawns.length && selection !== room.mapId) {
+                    room.mapId = selection;
+                    room.lobby.epoch = (room.lobby.epoch + 1) >>> 0 || 1;
+                    for (const player of room.players) if (player) player.lobbyReady = false;
+                    room.combat = newCombat(room.version, selection);
+                } else {
+                    const mapMatches = !withMap || packet.readUInt32LE(mapOffset) === room.mapId;
+                    member.lobbyReady = wantsReady === 1 && mapMatches;
+                }
             }
             room.lobby.started = member.lobbyReady && !!peer?.lobbyReady;
             // Arena loading is acknowledged separately, after both players have entered the level.
@@ -333,12 +371,23 @@ export function createArenaRoom(socket, isNewer, { localHostOnly = false } = {})
                 const shieldRequest = withShield ? packet.readUInt32LE(shieldOffset) : 0;
                 acceptCombatInput(fighters[side], packet, member.loaded, status === phase.playing, now, isNewer, shieldRequest);
                 if (status === phase.playing) {
-                    advanceCombat(room.combat, now, room.hits ? hit => {
-                        const deathEffect = hit.lethal ? room.players[hit.victim].deathEffect : 0;
-                        recordHit(room.hits, { ...hit, deathEffect });
-                    } : undefined);
-                    if (room.point) advanceControlPoint(room.point, fighters, now);
-                    if (room.round) room.round.winner = room.point.scores.findIndex(score => score >= winScore) + 1;
+                    const onHit = hit => {
+                        if (hit.lethal && room.scores) ++room.scores[1 - hit.victim];
+                        if (room.hits) {
+                            const deathEffect = hit.lethal ? room.players[hit.victim].deathEffect : 0;
+                            recordHit(room.hits, { ...hit, deathEffect });
+                        }
+                    };
+                    advanceCombat(room.combat, now, onHit);
+                    if (member.loaded && withMap && room.version >= bundledArenaVersion && room.mapId !== 0 &&
+                        packet.readUInt32LE(environmentDeathOffset) === 1) {
+                        reportEnvironmentDeath(fighters[side], packet, now, onHit);
+                    }
+                    if (room.round) {
+                        const [left, right] = room.scores;
+                        if (left >= winScore && left > right) room.round.winner = hostRole;
+                        if (right >= winScore && right > left) room.round.winner = guestRole;
+                    }
                 }
             }
             if (peer?.loaded) peerAvatar = combatAvatar(fighters[1 - side], peerAvatar);

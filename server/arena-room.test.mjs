@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createArenaRoom } from './arena-room.mjs';
+import { bundledArenaSpawns, createArenaRoom } from './arena-room.mjs';
 import { acceptCombatInput, advanceCombat, createCombat, shieldCooldownRemaining, shieldRemaining } from './arena-combat.mjs';
 
 const magic = 0x32304442;
@@ -22,9 +22,9 @@ function fixture() {
         jump = 0, life = 0, round = 1, rematch = 0, effects = false, hitAck = 0,
         appearance = false, icon = 1, primary = 0xffffff, secondary = 0xffffff, glow = 0,
         deathEffects = false, deathEffect = 1, lobby = false, lobbyEpoch = 0, lobbyReady = 0, network = false, rtt = 0,
-        shield = false, shieldRequest = 0,
+        shield = false, shieldRequest = 0, map = false, loadedMap = 0xffffffff, selection = 0xffffffff, environmentDeath = 0,
     } = {}) => {
-        const packet = Buffer.alloc(shield ? 256 : network ? 240 : lobby ? 224 : deathEffects ? 216 : appearance ? 200 : effects ? 192 : rounds ? 112 : point ? 96 : combat ? 88 : 64);
+        const packet = Buffer.alloc(map ? 264 : shield ? 256 : network ? 240 : lobby ? 224 : deathEffects ? 216 : appearance ? 200 : effects ? 192 : rounds ? 112 : point ? 96 : combat ? 88 : 64);
         packet.writeUInt32LE(magic, 0);
         packet.writeUInt32LE(seq, 4);
         packet.writeBigUInt64LE(player.session, 8);
@@ -55,6 +55,11 @@ function fixture() {
         }
         if (network) packet.writeUInt32LE(rtt, 224);
         if (shield) packet.writeUInt32LE(shieldRequest, 240);
+        if (map) {
+            packet.writeUInt32LE(environmentDeath, 216);
+            packet.writeUInt32LE(loadedMap, 256);
+            packet.writeUInt32LE(selection, 260);
+        }
         reply = undefined;
         assert.equal(arena.handle(packet, { address: '127.0.0.1', port: player.port }, now), true);
         if (!reply) return undefined;
@@ -242,18 +247,76 @@ test('both arena replies carry one shared block event while only the owner recei
     assert.deepEqual(acked.hits, []);
 });
 
-function startNetworkMatch() {
+function startNetworkMatch(rules = networkRules, mapId = 0) {
     const send = fixture();
-    const { room } = send(host, 1, 0, networkRules);
-    const fields = { ...networkRules, room, lobbyEpoch: 1 };
+    const { room } = send(host, 1, 0, rules);
+    const fields = { ...rules, room, lobbyEpoch: 1, loadedMap: mapId };
     send(guest, 1, 10, fields);
-    send(host, 2, 20, { ...fields, lobbyReady: 1 });
-    send(guest, 2, 30, { ...fields, lobbyReady: 1 });
-    send(host, 3, 40, { ...fields, flags: 1, rtt: 19 });
-    send(guest, 3, 50, { ...fields, flags: 1, rtt: 84 });
-    const seq = [3, 3];
+    const seq = [1, 1];
+    if (mapId) {
+        send(host, ++seq[0], 15, { ...fields, selection: mapId });
+        fields.lobbyEpoch = 2;
+    }
+    send(host, ++seq[0], 20, { ...fields, lobbyReady: 1 });
+    send(guest, ++seq[1], 30, { ...fields, lobbyReady: 1 });
+    send(host, ++seq[0], 40, { ...fields, flags: 1, rtt: 19 });
+    send(guest, ++seq[1], 50, { ...fields, flags: 1, rtt: 84 });
     return (player, now, update = {}) => send(player, ++seq[player.role - 1], now, { ...fields, flags: 1, ...update });
 }
+
+const arenaWithSpike = { ...shieldRules, version: 11 };
+const currentArena = { ...shieldRules, version: 17, map: true };
+const [[grandLeftX, grandLeftY], [grandRightX, grandRightY]] = bundledArenaSpawns[1];
+
+test('the floor spike deals one shared hit per contact and the shield remains active', () => {
+    const send = startNetworkMatch(arenaWithSpike);
+    const safe = { x: 285, y: 225 };
+    const onSpike = { x: 330, y: 225 };
+    assert.equal(send(host, 3050, safe).hp, 4);
+    const hit = send(host, 3060, { ...onSpike, shieldRequest: 1 });
+    assert.equal(hit.hp, 3);
+    assert.equal(hit.shield.self, 450);
+    assert.equal(hit.hits.length, 1);
+    assert.equal(hit.hits[0].flags, 0);
+    const peer = send(guest, 3070, { x: 510, y: 225 });
+    assert.equal(peer.peerHp, 3);
+    assert.deepEqual(peer.hits, hit.hits);
+    assert.equal(send(host, 3650, onSpike).hp, 3);
+    assert.equal(send(host, 3700, safe).hp, 3);
+    assert.equal(send(host, 3710, onSpike).hp, 3, 're-entry on cooldown is safe');
+    assert.equal(send(host, 4000, onSpike).hp, 3, 'standing on the spike does not repeat');
+    send(host, 4010, safe);
+    assert.equal(send(host, 4020, onSpike).hp, 2);
+    send(host, 4930, safe);
+    assert.equal(send(host, 4940, onSpike).hp, 1);
+    send(host, 5850, safe);
+    const lethal = send(host, 5860, onSpike);
+    assert.equal(lethal.hp, 0);
+    assert.deepEqual(lethal.score, [0, 1]);
+    assert.equal(lethal.hits.at(-1).flags, 2);
+    assert.equal(lethal.hits.at(-1).deathEffect, 1);
+    assert.equal(send(host, 6510, { x: 150, y: 225 }).life, 1);
+    assert.equal(send(host, 6520, { x: 150, y: 225, life: 1 }).hp, 4);
+});
+
+test('jumping above the spike and traversing a portal are safe, but a floor crossing is swept', () => {
+    const send = startNetworkMatch(arenaWithSpike);
+    assert.equal(send(host, 3050, { x: 330, y: 250 }).hp, 4);
+    send(host, 3060, { x: 90, y: 225, jump: 1 });
+    send(guest, 3065, { x: 350, y: 270 });
+    const arrival = send(host, 3070, { x: 540, y: 315, jump: 1 });
+    assert.equal(arrival.hp, 4);
+    assert.equal(arrival.peerHp, 4, 'the sword never passes through the portal midpoint');
+    const peer = send(guest, 3075, { x: 350, y: 270 });
+    assert.deepEqual([peer.peerX, peer.peerY], [540, 315]);
+    send(host, 3080, { x: 290, y: 225 });
+    assert.equal(send(host, 3090, { x: 370, y: 225 }).hp, 3);
+});
+
+test('the previous arena keeps its flat center floor', () => {
+    const send = startNetworkMatch(shieldRules);
+    assert.equal(send(host, 3050, { x: 330, y: 225 }).hp, 4);
+});
 
 test('each seat receives its opponent\'s latency and packet age, and the ages recover when updates resume', () => {
     const send = startNetworkMatch();
@@ -486,81 +549,121 @@ test('only a rotating blade deals damage, once per accepted jump, then the serve
     assert.equal(send(host, 5465, { jump: 5 }).peerX, 490);
 });
 
-test('control point scores each full 5 seconds, including jumps inside, in left/right order for both clients', () => {
-    const send = startCombat(510, 225, true);
-    const atPoint = { x: 330, y: 315 };
-    send(guest, 3040);
-    assert.deepEqual(send(host, 3040, atPoint).score, [0, 0]);
-    for (let elapsed = 50; elapsed < 10000; elapsed += 50) {
-        const now = 3040 + elapsed;
-        send(guest, now, { x: 330, y: 299 });
-        const score = send(host, now, { ...atPoint, y: elapsed % 100 === 0 ? 380 : 315 }).score;
-        assert.deepEqual(score, [elapsed >= 5000 ? 1 : 0, 0]);
+test('time on the center platform and untrusted death reports on the default map do not score', () => {
+    const send = startNetworkMatch(currentArena);
+    for (let now = 3050; now <= 13100; now += 50) {
+        send(guest, now, { x: 510, y: 225 });
+        const state = send(host, now, { x: 330, y: 315, environmentDeath: 1 });
+        assert.deepEqual(state.score, [0, 0]);
+        assert.equal(state.hp, 4);
     }
-    assert.deepEqual(send(host, 13040, atPoint).score, [2, 0]);
-    assert.deepEqual(send(guest, 13040, { x: 330, y: 299 }).score, [2, 0]);
 });
 
-test('an opponent arriving at 4 seconds resets progress and leaving the zone interrupts the new streak', () => {
-    const send = startCombat(510, 225, true);
-    const hold = (now, left, right) => {
-        send(host, now, left);
-        return send(guest, now, right).score;
-    };
-    const left = { x: 295, y: 315 };
-    const right = { x: 360, y: 315 };
-    for (let now = 3040; now < 7040; now += 50) assert.deepEqual(hold(now, left), [0, 0]);
-    for (let now = 7040; now < 9040; now += 50) assert.deepEqual(hold(now, left, right), [0, 0]);
-    for (let now = 9040; now < 14040; now += 50) assert.deepEqual(hold(now, left), [0, 0]);
-    assert.deepEqual(hold(14040, left), [1, 0]);
-    // A stale game cannot finish an earlier streak on its first packet back.
-    assert.deepEqual(hold(19100, left), [1, 0]);
-    assert.deepEqual(hold(19150, { x: 330, y: 393 }), [1, 0]);
-    for (let now = 19200; now < 24200; now += 50) assert.deepEqual(hold(now, { x: 284, y: 315 }, right), [1, 0]);
-    assert.deepEqual(hold(24200, { x: 284, y: 315 }, right), [1, 1]);
+test('bundled arena death is counted only for the reporting seat and once per current life', () => {
+    const send = startNetworkMatch(currentArena, 1);
+    const death = { x: 720, y: 319, environmentDeath: 1 };
+    assert.deepEqual(send(guest, 3049, death).score, [0, 0]);
+    assert.deepEqual(send(guest, 3050, { ...death, round: 2 }).score, [0, 0]);
+    assert.deepEqual(send(guest, 3051, { ...death, flags: 0 }).score, [0, 0]);
+    const defeated = send(guest, 3060, death);
+    assert.deepEqual(defeated.score, [1, 0]);
+    assert.equal(defeated.hp, 0);
+    assert.deepEqual(defeated.hits, [{ id: 1, x: 720, y: 319, flags: 3, life: 0, deathEffect: 1 }]);
+    assert.deepEqual(send(guest, 3100, death).score, [1, 0]);
+    assert.deepEqual(send(host, 3110).hits, defeated.hits);
+    const revived = send(host, 3710);
+    assert.equal(revived.peerLife, 1);
+    assert.equal(revived.peerX, grandRightX);
+    assert.equal(revived.peerY, grandRightY);
+    assert.deepEqual(send(guest, 3720, death).score, [1, 0]);
+    assert.deepEqual(send(host, 3730, { x: 120, y: 240, environmentDeath: 1 }).score, [1, 1]);
 });
 
-function finishRound(winner, lobby = false) {
-    const send = startCombat(385, 315, true, true, false, lobby);
-    const leftX = winner === host ? 330 : 275;
-    const rightX = winner === guest ? 330 : 385;
-    send(host, 3040, { x: leftX, y: 315 });
-    send(guest, 3040, { x: rightX, y: 315 });
-    for (let now = 3090; now <= 52990; now += 50) {
-        const hostState = send(host, now, { x: leftX, y: 315, jump: winner === guest ? 1 : 0, rematch: 1,
-            shieldRequest: lobby && now === 52990 ? 1 : 0 });
-        if (lobby && now === 52990) assert.equal(hostState.shield.cooldown, 2500);
-        const reply = send(guest, now, { x: rightX, y: 315, jump: winner === host ? 1 : 0 });
-        assert.equal(reply.phase, 4);
-        assert.equal(reply.rematchMask, 0);
-        assert.equal(reply.score[winner.role - 1], Math.floor((now - 3040) / 5000));
+test('both seats see a second ascent through normal poses and only the first jump starts a swing', () => {
+    for (const [owner, peer] of [[host, guest], [guest, host]]) {
+        const send = startNetworkMatch(currentArena, 1);
+        const x = owner === host ? grandLeftX : grandRightX;
+        const y = owner === host ? grandLeftY : grandRightY;
+        const pose = { x, y, jump: 1 };
+        assert.ok(send(owner, 3050, pose).swing > 0);
+        send(owner, 3350, { ...pose, y: y + 40 });
+        assert.equal(send(peer, 3351).peerY, y + 40);
+        send(owner, 3530, { ...pose, y: y + 20 });
+        assert.equal(send(peer, 3531).peerY, y + 20);
+        assert.equal(send(owner, 3590, { ...pose, y: y + 55 }).swing, 0);
+        const observed = send(peer, 3591);
+        assert.equal(observed.peerY, y + 55);
+        assert.equal(observed.peerSwing, 0);
     }
-    for (const [player, x] of [[host, leftX], [guest, rightX]]) {
-        const reply = send(player, 53040, { x, y: 315 });
-        assert.equal(reply.phase, 10);
-        assert.equal(reply.round, 1);
-        assert.equal(reply.winner, winner.role);
-        assert.equal(reply.score[winner.role - 1], 10);
-        assert.equal(reply.hp, player === winner ? 3 : 4);
+});
+
+function finishRound(winner) {
+    const send = startNetworkMatch(currentArena, 1);
+    const loser = winner === host ? guest : host;
+    for (let life = 0; life < 10; ++life) {
+        const now = 3200 + 800 * life;
+        const previous = send(winner, now - 1, { x: winner === host ? 150 : 510, y: 225, rematch: 1 });
+        assert.equal(previous.phase, 4);
+        assert.equal(previous.rematchMask, 0);
+        assert.equal(previous.score[winner.role - 1], life);
+        const result = send(loser, now, { x: 330, y: 315, life, environmentDeath: 1 });
+        assert.equal(result.score[winner.role - 1], life + 1);
+        assert.equal(result.hp, 0);
+        assert.equal(result.phase, life === 9 ? 10 : 4);
     }
+    const result = send(winner, 10410);
+    assert.equal(result.phase, 10);
+    assert.equal(result.round, 1);
+    assert.equal(result.winner, winner.role);
+    assert.equal(result.hp, 4);
     return send;
 }
 
+test('a simultaneous double kill at 9–9 awards both points and the next lead wins', () => {
+    const send = startNetworkMatch(currentArena, 1);
+    for (let life = 0; life < 9; ++life) {
+        const now = 3200 + 800 * life;
+        send(host, now, { x: 150, y: 225, life, environmentDeath: 1 });
+        assert.deepEqual(send(guest, now + 10, { x: 510, y: 225, life, environmentDeath: 1 }).score, [life + 1, life + 1]);
+    }
+    send(host, 10400, { x: grandLeftX, y: grandLeftY, life: 9 });
+    send(guest, 10400, { x: grandRightX, y: grandRightY, life: 9 });
+    send(host, 10401, { x: grandLeftX, y: grandLeftY, life: 9 });
+    for (let swing = 1; swing <= 4; ++swing) {
+        const now = 10500 + 550 * (swing - 1);
+        send(host, now, { x: 260, y: 315, life: 9, jump: swing });
+        send(guest, now, { x: 400, y: 315, life: 9, jump: swing });
+        const exchange = send(host, now, { x: 350, y: 315, life: 9, jump: swing, environmentDeath: Number(swing === 4) });
+        assert.equal(exchange.hp, 4 - swing);
+        assert.equal(exchange.peerHp, 4 - swing);
+        assert.equal(exchange.phase, 4);
+        assert.equal(exchange.winner, 0);
+        assert.deepEqual(exchange.score, swing === 4 ? [10, 10] : [9, 9]);
+    }
+    const retry = send(guest, 12200, { x: 400, y: 315, life: 9, environmentDeath: 1 });
+    assert.deepEqual(retry.score, [10, 10], 'the same life was already defeated by a blade');
+    send(host, 12800, { x: 150, y: 225, life: 10 });
+    const winningDeath = send(guest, 12800, { x: 510, y: 225, life: 10, environmentDeath: 1 });
+    assert.deepEqual(winningDeath.score, [11, 10]);
+    assert.equal(winningDeath.winner, 1);
+    assert.equal(winningDeath.phase, 10);
+});
+
 test('at ten points both see one frozen result; two confirmations restart with fresh readiness and full health', () => {
-    const send = finishRound(host, true);
-    const waiting = send(host, 58000, { x: 150, y: 225, jump: 2, rematch: 1 });
+    const send = finishRound(host);
+    const waiting = send(host, 10800, { x: 150, y: 225, jump: 2, rematch: 1 });
     assert.deepEqual(waiting.score, [10, 0]);
     assert.equal(waiting.phase, 10);
-    assert.equal(waiting.hp, 3);
+    assert.equal(waiting.hp, 4);
     assert.equal(waiting.swing, 0);
     assert.equal(waiting.rematchMask, 1);
-    const stillWaiting = send(guest, 58060, { x: 330, y: 315, jump: 2 });
-    assert.equal(stillWaiting.peerX, 330);
-    assert.equal(stillWaiting.peerHp, 3);
+    const stillWaiting = send(guest, 10860, { x: 330, y: 315, jump: 2 });
+    assert.equal(stillWaiting.peerX, 150);
+    assert.equal(stillWaiting.peerHp, 4);
     assert.equal(stillWaiting.rematchMask, 1);
-    assert.equal(send(host, 58100, { rematch: 1 }).phase, 10);
+    assert.equal(send(host, 10900, { rematch: 1 }).phase, 10);
 
-    const fresh = send(guest, 58110, { rematch: 1, jump: 3 });
+    const fresh = send(guest, 10910, { rematch: 1, jump: 3 });
     assert.equal(fresh.phase, 2);
     assert.deepEqual(fresh.score, [0, 0]);
     assert.equal(fresh.round, 2);
@@ -572,24 +675,24 @@ test('at ten points both see one frozen result; two confirmations restart with f
     assert.equal(fresh.peerVisible, false);
     assert.deepEqual(fresh.shield, { self: 0, peer: 0, cooldown: 0, ack: 0 });
 
-    assert.equal(send(host, 58120, { round: 2, x: 150, y: 225 }).phase, 2);
-    assert.equal(send(guest, 58130, { round: 1, rematch: 1, x: 330, y: 315 }).phase, 2);
-    const restart = send(guest, 58140, { round: 2, x: 510, y: 225 });
+    assert.equal(send(host, 10920, { round: 2, x: 150, y: 225 }).phase, 2);
+    assert.equal(send(guest, 10930, { round: 1, rematch: 1, x: 330, y: 315 }).phase, 2);
+    const restart = send(guest, 10940, { round: 2, x: 510, y: 225 });
     assert.equal(restart.phase, 3);
     assert.equal(restart.countdown, 3000);
     assert.equal(restart.peerX, 150);
-    assert.equal(send(host, 58140, { round: 2, x: 150, y: 225 }).peerX, 510);
-    assert.equal(send(host, 61139, { round: 2, x: 150, y: 225 }).countdown, 1);
-    const reopened = send(host, 61140, { round: 2, x: 150, y: 225, shieldRequest: 2 });
+    assert.equal(send(host, 10940, { round: 2, x: 150, y: 225 }).peerX, 510);
+    assert.equal(send(host, 13939, { round: 2, x: 150, y: 225 }).countdown, 1);
+    const reopened = send(host, 13940, { round: 2, x: 150, y: 225, shieldRequest: 2 });
     assert.equal(reopened.phase, 4);
     assert.deepEqual(reopened.shield, { self: 450, peer: 0, cooldown: 2500, ack: 2 });
 });
 
 test('the right side can win, and leaving while the opponent waits closes the room', () => {
     const send = finishRound(guest);
-    assert.equal(send(guest, 53090, { rematch: 1 }).rematchMask, 2);
-    assert.equal(send(host, 53100, { flags: 2 }), undefined);
-    assert.equal(send(guest, 53110, { rematch: 1 }).phase, 8);
+    assert.equal(send(guest, 10590, { rematch: 1 }).rematchMask, 2);
+    assert.equal(send(host, 10600, { flags: 2 }), undefined);
+    assert.equal(send(guest, 10610, { rematch: 1 }).phase, 8);
 });
 
 test('both seats get the same hit until each acknowledges it, and lethal hits preserve the impact position', () => {
@@ -608,6 +711,7 @@ test('both seats get the same hit until each acknowledges it, and lethal hits pr
         const attacker = send(host, now, { jump: id + 1, hitAck: i });
         assert.deepEqual(attacker.hits, expected);
         assert.equal(attacker.peerHp, 3 - i);
+        assert.deepEqual(attacker.score, [i === 3 ? 1 : 0, 0]);
         assert.deepEqual(send(host, now + 20, { jump: id + 1, hitAck: id }).hits, []);
         const victim = send(guest, now + 50, { x: 350, hitAck: i });
         assert.deepEqual(victim.hits, expected);
@@ -620,27 +724,21 @@ test('both seats get the same hit until each acknowledges it, and lethal hits pr
 });
 
 test('a new round discards unacknowledged hit effects and ignores earlier round acknowledgements', () => {
-    const send = startCombat(385, 315, true, true, true);
-    send(host, 3040, { x: 330, y: 315 });
-    send(guest, 3040, { jump: 1 });
-    for (let now = 3090; now <= 53040; now += 50) {
-        send(host, now, { x: 330, y: 315 });
-        send(guest, now, { jump: 1 });
-    }
-    const final = send(host, 53100, { rematch: 1, x: 330, y: 315 });
+    const send = finishRound(host);
+    const final = send(host, 10600, { rematch: 1, x: 330, y: 315 });
     assert.equal(final.phase, 10);
     assert.equal(final.hits[0].id, 1);
-    const next = send(guest, 53110, { rematch: 1, hitAck: 1 });
+    const next = send(guest, 10610, { rematch: 1, hitAck: 1 });
     assert.equal(next.round, 2);
     assert.deepEqual(next.hits, []);
-    const stale = send(host, 53120, { round: 1, hitAck: 1 });
+    const stale = send(host, 10620, { round: 1, hitAck: 1 });
     assert.equal(stale.round, 2);
     assert.deepEqual(stale.hits, []);
-    send(host, 53130, { round: 2 });
-    send(guest, 53140, { round: 2 });
-    send(guest, 56140, { round: 2, x: 350, y: 315 });
-    const newHit = send(host, 56140, { round: 2, x: 300, y: 315, jump: 1 });
-    assert.deepEqual(newHit.hits, [{ id: 1, x: 350, y: 315, flags: 1, life: 0 }]);
+    send(host, 10630, { round: 2 });
+    send(guest, 10640, { round: 2 });
+    send(guest, 13640, { round: 2, x: 350, y: 315 });
+    const newHit = send(host, 13640, { round: 2, x: 300, y: 315, jump: 1 });
+    assert.deepEqual(newHit.hits, [{ id: 1, x: 350, y: 315, flags: 1, life: 0, deathEffect: 0 }]);
 });
 
 test('the sweep finds a hit between snapshots while stationary or out-of-range blades deal no damage', () => {

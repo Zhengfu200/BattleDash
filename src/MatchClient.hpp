@@ -10,6 +10,7 @@ namespace battledash {
 
 enum class SpawnSide : std::uint32_t { Left, Right };
 enum class RoomRole : std::uint32_t { Host = 1, Guest };
+enum class ArenaMapId : std::uint32_t { Classic, GrandArena, None = 0xffffffffu };
 enum class RoomPhase : std::uint32_t {
     Connecting, Waiting, Loading, Countdown, Playing, NoRoom, Full, WrongArena, Closed, Timeout, Finished,
 };
@@ -111,8 +112,13 @@ public:
     bool open(std::string_view ipv4, std::uint16_t port, RoomRole role, std::uint32_t arenaVersion,
         std::uint64_t room = 0, bool ownsRelay = false);
     void tick(std::uint32_t readyRound = 0, AvatarState local = {}, std::uint32_t jump = 0, std::uint32_t life = 0,
-        std::uint32_t glow = 0, std::uint32_t deathEffect = 0);
+        std::uint32_t glow = 0, std::uint32_t deathEffect = 0, bool environmentDeath = false);
     void setLobbyReady(bool ready);
+    ArenaMapId selectedMap() const { return m_map; }
+    bool hasLoadedMap() const { return m_map == m_loadedMap; }
+    bool mapChangePending() const { return m_requestedMap != ArenaMapId::None; }
+    void markMapLoaded(ArenaMapId map);
+    void requestMap(ArenaMapId map);
     void requestShield();
     float shieldCooldownProgress() const;
     void requestRematch();
@@ -157,6 +163,9 @@ private:
     RoomCloseReason m_closeReason = RoomCloseReason::None;
     SpawnSide m_side = SpawnSide::Left;
     LobbyState m_lobby;
+    ArenaMapId m_map = ArenaMapId::Classic;
+    ArenaMapId m_loadedMap = ArenaMapId::Classic;
+    ArenaMapId m_requestedMap = ArenaMapId::None;
     bool m_lobbyReadyRequested = false;
     AvatarState m_peer;
     std::uint32_t m_peerGlow = 0;

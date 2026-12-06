@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(BattleDash VERSION 0.14.1 LANGUAGES CXX)
+project(BattleDash VERSION 0.20.1 LANGUAGES CXX)
 
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "BattleDash currently targets 64-bit Windows.")
@@ -20,6 +20,7 @@ add_subdirectory("${GEODE_SDK}" "${CMAKE_CURRENT_BINARY_DIR}/geode")
 add_library(${PROJECT_NAME} SHARED
     src/main.cpp src/RelayClient.cpp src/UdpSocket.cpp src/Arena.cpp src/MatchClient.cpp
     src/ArenaAppearance.cpp src/ArenaHitEffects.cpp src/RoomBrowser.cpp src/EmbeddedRelay.cpp
+    src/ArenaMaps.cpp
 )
 set_source_files_properties(src/UdpSocket.cpp src/EmbeddedRelay.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 target_link_libraries(${PROJECT_NAME} ws2_32 iphlpapi)

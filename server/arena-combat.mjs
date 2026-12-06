@@ -10,17 +10,23 @@ const degreesToRadians = Math.PI / 180;
 export const maxPoseAgeMs = 250;
 const maxSweepIntervalMs = 100;
 const sweepStepMs = 4;
-const spawnX = [150, 510];
-const spawnY = 225;
+const defaultSpawns = [[150, 225], [510, 225]];
+// Cube-center collision bounds around the floor spike drawn in Arena.cpp.
+const spike = { left: 304, right: 356, bottom: 210, top: 242 };
+const spikeCooldownMs = 850;
+// A portal crosses the arena between snapshots. There is no intermediate path to sweep.
+const teleportDistance = 150;
 
-export function createCombat() {
+export function createCombat(hasFloorSpike = false, spawns = defaultSpawns) {
     return {
-        updatedAt: null,
-        fighters: spawnX.map((_, side) => ({
+        hasFloorSpike, updatedAt: null,
+        fighters: spawns.map(([spawnX, spawnY], side) => ({
+            spawnX, spawnY,
             side, hp: maxHealth, life: 0, confirmedLife: false,
             respawnAt: null, swingAt: null, hitThisSwing: false,
             shieldAt: null, shieldUntil: 0, shieldReadyAt: 0, lastShieldRequest: 0,
             lastJump: 0, pose: null, previousPose: null,
+            touchingSpike: false, spikeReadyAt: 0,
         })),
     };
 }
@@ -39,9 +45,12 @@ export function acceptCombatInput(fighter, packet, loaded, playing, now, isNewer
     const y = packet.readFloatLE(40);
     // Ignore packets still carrying the old position after a server-issued respawn.
     if (!fighter.confirmedLife && fighter.life !== 0 &&
-        (!visible || Math.hypot(x - spawnX[fighter.side], y - spawnY) > 35)) return;
+        (!visible || Math.hypot(x - fighter.spawnX, y - fighter.spawnY) > 35)) return;
     fighter.confirmedLife = true;
-    fighter.pose = visible ? { x, y, rotation: packet.readFloatLE(44), at: now } : null;
+    const previous = fighter.previousPose;
+    const teleported = previous && Math.hypot(x - previous.x, y - previous.y) > teleportDistance;
+    fighter.pose = visible ? { x, y, rotation: packet.readFloatLE(44), at: now, teleported } : null;
+    if (!visible || teleported) fighter.previousPose = null;
     if (visible && newJump && !swingRemaining(fighter, now)) {
         fighter.swingAt = now;
         fighter.hitThisSwing = false;
@@ -123,7 +132,9 @@ function landsHit(attacker, target, from, now) {
         !attacker.pose || !target.pose || now - attacker.pose.at > maxPoseAgeMs ||
         now - target.pose.at > maxPoseAgeMs) return null;
 
-    const first = Math.max(from, attacker.swingAt);
+    const first = Math.max(from, attacker.swingAt,
+        attacker.pose.teleported ? attacker.pose.at : from,
+        target.pose.teleported ? target.pose.at : from);
     const last = Math.min(now, attacker.swingAt + swingDurationMs);
     if (first > last) return null;
     const steps = Math.max(1, Math.ceil((last - first) / sweepStepMs));
@@ -135,6 +146,68 @@ function landsHit(attacker, target, from, now) {
         if (contact) return { at, impact, contact };
     }
     return null;
+}
+
+function applyDamage(target, now) {
+    if (target.hp === 1) defeat(target, now);
+    else --target.hp;
+}
+
+function defeat(target, now) {
+    target.hp = 0;
+    target.respawnAt = now + respawnDelayMs;
+    target.swingAt = null;
+    target.pose = null;
+    target.previousPose = null;
+    target.shieldAt = null;
+    target.shieldUntil = 0;
+    target.confirmedLife = false;
+    target.touchingSpike = false;
+}
+
+export function reportEnvironmentDeath(fighter, packet, now, onHit) {
+    // The local engine reports a death for its current life until it sees the relay's result.
+    if (!fighter.hp || fighter.life !== packet.readUInt32LE(68)) return;
+    defeat(fighter, now);
+    onHit({ x: packet.readFloatLE(36), y: packet.readFloatLE(40),
+        victim: fighter.side, life: fighter.life, lethal: true, blocked: false });
+}
+
+function spikeContact(pose, previousPose, now) {
+    if (!previousPose || now - previousPose.at > maxSweepIntervalMs) return null;
+    let entry = 0;
+    let exit = 1;
+    for (const [from, to, min, max] of [
+        [previousPose.x, pose.x, spike.left, spike.right],
+        [previousPose.y, pose.y, spike.bottom, spike.top],
+    ]) {
+        const delta = to - from;
+        if (delta === 0) {
+            if (from < min || from > max) return null;
+            continue;
+        }
+        const a = (min - from) / delta;
+        const b = (max - from) / delta;
+        entry = Math.max(entry, Math.min(a, b));
+        exit = Math.min(exit, Math.max(a, b));
+        if (entry > exit) return null;
+    }
+    return { x: previousPose.x + (pose.x - previousPose.x) * entry, y: previousPose.y + (pose.y - previousPose.y) * entry };
+}
+
+function advanceSpike(fighter, now, onHit) {
+    const { pose, previousPose } = fighter;
+    if (!fighter.hp || !pose || now - pose.at > maxPoseAgeMs) return;
+
+    const wasTouching = fighter.touchingSpike;
+    fighter.touchingSpike = pose.x >= spike.left && pose.x <= spike.right && pose.y >= spike.bottom && pose.y <= spike.top;
+    if (wasTouching || now < fighter.spikeReadyAt) return;
+
+    const impact = fighter.touchingSpike ? pose : spikeContact(pose, previousPose, now);
+    if (!impact) return;
+    fighter.spikeReadyAt = now + spikeCooldownMs;
+    applyDamage(fighter, now);
+    onHit?.({ x: impact.x, y: impact.y, victim: fighter.side, life: fighter.life, lethal: fighter.hp === 0, blocked: false });
 }
 
 export function advanceCombat(combat, now, onHit) {
@@ -152,20 +225,15 @@ export function advanceCombat(combat, now, onHit) {
                 target.shieldAt = null;
                 target.shieldUntil = 0;
             } else {
-                --target.hp;
+                applyDamage(target, now);
             }
             const { x, y } = blocked ? hit.contact : hit.impact;
             onHit?.({ x, y, victim: target.side, life: target.life, lethal: target.hp === 0, blocked });
-            if (target.hp === 0) {
-                target.respawnAt = now + respawnDelayMs;
-                target.swingAt = null;
-                target.pose = null;
-                target.shieldAt = null;
-                target.shieldUntil = 0;
-                target.confirmedLife = false;
-            }
         }
-        attacker.previousPose = attacker.pose;
+    }
+    for (const fighter of combat.fighters) {
+        if (combat.hasFloorSpike) advanceSpike(fighter, now, onHit);
+        fighter.previousPose = fighter.pose;
     }
     combat.updatedAt = now;
 }
@@ -175,8 +243,8 @@ export function combatAvatar(fighter, avatar) {
     if (!fighter.hp) {
         result.writeUInt32LE(0, 24);
     } else if (fighter.life !== 0 && !fighter.confirmedLife) {
-        result.writeFloatLE(spawnX[fighter.side], 0);
-        result.writeFloatLE(spawnY, 4);
+        result.writeFloatLE(fighter.spawnX, 0);
+        result.writeFloatLE(fighter.spawnY, 4);
         result.writeFloatLE(0, 8);
         result.writeUInt32LE(1, 24);
     }

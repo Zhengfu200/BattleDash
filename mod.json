@@ -3,14 +3,17 @@
     "gd": { "win": "2.2091" },
     "id": "battledash.multiplayer",
     "name": "BattleDash",
-    "version": "v0.14.1",
+    "version": "v0.20.1",
     "developer": "BattleDash",
-    "description": "Duel with spinning swords and hold the high platform to score in a two-player LAN arena.",
+    "description": "Duel in two-player LAN matches on arenas included with BattleDash.",
     "resources": {
         "files": [
             "resources/relay/battledash-relay-node.exe",
             "resources/relay/NODE-LICENSE.txt",
-            "resources/relay/*.mjs"
+            "resources/relay/relay.mjs",
+            "resources/relay/arena-room.mjs",
+            "resources/relay/arena-combat.mjs",
+            "maps/grand-arena/BD-Grand-Arena-v1.transfer.json"
         ]
     },
     "settings": {

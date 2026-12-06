@@ -5,12 +5,14 @@
 #include <Geode/binding/PlatformToolbox.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/MenuLayer.hpp>
+#include <Geode/modify/PlayerObject.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
 
 #include "ArenaAppearance.hpp"
 #include "ArenaHitEffects.hpp"
+#include "ArenaMaps.hpp"
 #include "EmbeddedRelay.hpp"
 #include "RoomBrowser.hpp"
 
@@ -30,10 +32,11 @@ namespace {
 
 constexpr char ArenaSpawnKey[] = "battledash.multiplayer/arena-spawn";
 constexpr char ArenaMatchKey[] = "battledash.multiplayer/arena-match";
-constexpr int ArenaVersion = 10;
+constexpr int ArenaVersion = 17;
 bool openRoomBrowserOnReturn = false;
 constexpr int TileSize = 30;
 constexpr int SolidBlock = 1;
+constexpr int YellowJumpOrb = 36;
 constexpr int FloorY = 105;
 constexpr int CeilingY = 345;
 // PlayLayer adds three tiles of vertical padding when it loads Platformer objects.
@@ -46,12 +49,24 @@ constexpr float SpawnY = FloorY + WorldYOffset + TileSize;
 constexpr float CameraCenterX = (LeftWall + RightWall) / 2.f - TileSize / 2.f;
 constexpr float CameraCenterY = (FloorY + CeilingY) / 2.f + WorldYOffset;
 constexpr int ApproachPlatformY = FloorY + 45;
-constexpr int ControlPlatformX = (LeftWall + RightWall) / 2;
-constexpr int ControlPlatformY = ApproachPlatformY + 45;
-// The relay checks Cube centers against these world-space edges in arena-control-point.mjs.
-constexpr float ControlHalfWidth = TileSize * 1.5f;
-constexpr float ControlBottom = ControlPlatformY + WorldYOffset + TileSize / 2.f;
-constexpr float ControlTop = 392.f;
+constexpr int CenterPlatformX = (LeftWall + RightWall) / 2;
+constexpr int CenterPlatformY = ApproachPlatformY + 45;
+constexpr int SidePlatformY = CenterPlatformY;
+constexpr float PortalExitY = SidePlatformY + WorldYOffset + TileSize;
+constexpr float PortalSnapDistance = 150.f;
+constexpr int SpikeCenterX = CenterPlatformX;
+constexpr float SpikeBaseY = FloorY + WorldYOffset + TileSize / 2.f;
+
+struct ArenaPortal {
+    CCPoint entrance;
+    CCPoint exit;
+    ccColor3B color;
+};
+
+constexpr std::array ArenaPortals{
+    ArenaPortal{{90.f, SpawnY}, {540.f, PortalExitY}, {194, 140, 255}},
+    ArenaPortal{{570.f, SpawnY}, {120.f, PortalExitY}, {155, 255, 106}},
+};
 constexpr ccColor4F LeftColor{0.18f, 0.9f, 1.f, 1.f};
 constexpr ccColor4F RightColor{1.f, 0.58f, 0.21f, 1.f};
 constexpr ccColor4F Transparent{0.f, 0.f, 0.f, 0.f};
@@ -74,30 +89,36 @@ std::optional<SpawnSide> arenaSpawn(GJGameLevel* level) {
 
 class ArenaMatchBinding final : public CCObject {
 public:
-    explicit ArenaMatchBinding(std::shared_ptr<MatchClient> match) : match(std::move(match)) {}
+    ArenaMatchBinding(std::shared_ptr<MatchClient> match, std::shared_ptr<ArenaMap const> map)
+        : match(std::move(match)), map(std::move(map)) {}
     std::shared_ptr<MatchClient> match;
+    std::shared_ptr<ArenaMap const> map;
 };
 
-std::shared_ptr<MatchClient> arenaMatch(GJGameLevel* level) {
+ArenaMatchBinding* arenaBinding(GJGameLevel* level) {
     auto* object = level ? level->getUserObject(ArenaMatchKey) : nullptr;
-    return object ? static_cast<ArenaMatchBinding*>(object)->match : nullptr;
+    return static_cast<ArenaMatchBinding*>(object);
 }
 
-GJGameLevel* makeArena(SpawnSide side, std::shared_ptr<MatchClient> match) {
-    auto* level = GJGameLevel::create();
+std::shared_ptr<MatchClient> arenaMatch(GJGameLevel* level) {
+    auto* binding = arenaBinding(level);
+    return binding ? binding->match : nullptr;
+}
+
+GJGameLevel* makeArena(SpawnSide side, std::shared_ptr<MatchClient> match, std::shared_ptr<ArenaMap const> map) {
+    auto* level = map ? makeBundledLevel(*map) : GJGameLevel::create();
     if (!level) {
         return nullptr;
     }
-    level->m_levelName = "BattleDash Arena";
+    if (!map) level->m_levelName = "BattleDash Arena";
     level->m_levelType = GJLevelType::Editor;
     level->m_levelLength = GJGameLevel::getLengthKey(0, true);
     level->m_levelVersion = ArenaVersion;
     level->setUserObject(ArenaSpawnKey, CCInteger::create(static_cast<int>(side)));
-    if (match) {
-        auto* binding = new ArenaMatchBinding(std::move(match));
-        binding->autorelease();
-        level->setUserObject(ArenaMatchKey, binding);
-    }
+    auto* binding = new ArenaMatchBinding(std::move(match), std::move(map));
+    binding->autorelease();
+    level->setUserObject(ArenaMatchKey, binding);
+    if (binding->map) return level;
 
     // Level header: Cube, Platformer, with the first native background and ground.
     std::string data = "kA2,0,kA6,1,kA7,1,kA17,1,kA22,1;";
@@ -118,12 +139,62 @@ GJGameLevel* makeArena(SpawnSide side, std::shared_ptr<MatchClient> match) {
     for (int x : {225, 255, 405, 435}) {
         addTile(x, ApproachPlatformY);
     }
-    for (int x : {ControlPlatformX - TileSize, ControlPlatformX, ControlPlatformX + TileSize}) {
-        addTile(x, ControlPlatformY);
+    for (int x : {CenterPlatformX - TileSize, CenterPlatformX, CenterPlatformX + TileSize}) {
+        addTile(x, CenterPlatformY);
+    }
+    for (int x : {105, 135, 525, 555}) {
+        addTile(x, SidePlatformY);
+    }
+    for (int x : {180, 480}) {
+        // Property 99 enables repeated activation, including across BattleDash rematches.
+        fmt::format_to(std::back_inserter(data), "1,{},2,{},3,{},99,1;", YellowJumpOrb, x, FloorY + 65);
+        ++objects;
     }
     level->setObjectCount(objects);
     level->m_levelString = ZipUtils::compressString(data, false, 0, 0);
     return level;
+}
+
+void addArenaElements(CCNode* parent, int z) {
+    auto* elements = CCDrawNode::create();
+    parent->addChild(elements, z);
+    // The spike is a map prop. The relay resolves HP using the corresponding world-space hit area.
+    ccColor4F const danger{1.f, 0.31f, 0.27f, 1.f};
+    CCPoint spike[]{{SpikeCenterX - 14.f, SpikeBaseY}, {SpikeCenterX + 14.f, SpikeBaseY},
+        {SpikeCenterX, SpikeBaseY + 20.f}};
+    elements->drawPolygon(spike, 3, {0.34f, 0.06f, 0.085f, 0.94f}, 1.f, danger);
+    if (auto* outline = CCSprite::createWithSpriteFrameName("spike_01_001.png")) {
+        outline->setColor({255, 146, 109});
+        outline->setScaleY(2.f / 3.f);
+        outline->setPosition({SpikeCenterX, SpikeBaseY + 10.f});
+        parent->addChild(outline, z);
+    }
+
+    for (auto const& portal : ArenaPortals) {
+        ccColor4F const tint{portal.color.r / 255.f, portal.color.g / 255.f, portal.color.b / 255.f, 1.f};
+        auto const landing = portal.exit - CCPoint{0.f, 13.f};
+        auto const direction = portal.entrance.x < CenterPlatformX ? 1.f : -1.f;
+        elements->drawSegment(landing + CCPoint{-19.f, 0.f}, landing + CCPoint{19.f, 0.f}, 1.2f, tint);
+        for (float offset : {-11.f, 0.f, 11.f}) {
+            auto const center = landing + CCPoint{offset, 5.f};
+            elements->drawSegment(center + CCPoint{-3.f, -2.f}, center + CCPoint{0.f, 1.f}, 0.7f, tint);
+            elements->drawSegment(center + CCPoint{0.f, 1.f}, center + CCPoint{3.f, -2.f}, 0.7f, tint);
+        }
+        auto* front = CCSprite::createWithSpriteFrameName("portal_14_front_001.png");
+        auto* back = CCSprite::createWithSpriteFrameName("portal_14_back_001.png");
+        auto const center = portal.entrance + CCPoint{0.f, 10.f};
+        if (front && back) {
+            for (auto* sprite : {back, front}) {
+                sprite->setScale(0.6f);
+                sprite->setColor(portal.color);
+                sprite->setFlipX(direction < 0.f);
+                sprite->setPosition(center);
+                parent->addChild(sprite, z);
+            }
+        } else {
+            elements->drawCircle(center, 18.f, tintedAlpha(tint, 0.18f), 1.8f, tint, 32);
+        }
+    }
 }
 
 void addSpawnMarker(CCNode* parent, SpawnSide side, ccColor4F color) {
@@ -135,46 +206,25 @@ void addSpawnMarker(CCNode* parent, SpawnSide side, ccColor4F color) {
     parent->addChild(marker);
 }
 
-struct ControlPointView {
+struct ScoreHud {
+    static constexpr float TopMargin = 21.f;
     CCNode* board = nullptr;
     CCLabelBMFont* left = nullptr;
     CCLabelBMFont* right = nullptr;
     ArenaScore displayed;
 
-    void init(CCNode* parent, int z, bool withScore) {
-        auto* root = CCNode::create();
-        root->setPosition({ControlPlatformX, ControlBottom});
-        parent->addChild(root, z);
-        auto* outline = CCDrawNode::create();
-        ccColor4F const gold{1.f, 0.83f, 0.32f, 0.9f};
-        float const height = ControlTop - ControlBottom;
-        CCPoint zone[]{{-ControlHalfWidth, 0.f}, {ControlHalfWidth, 0.f}, {ControlHalfWidth, height}, {-ControlHalfWidth, height}};
-        // CCDrawNode blends with premultiplied alpha.
-        outline->drawPolygon(zone, 4, {0.065f, 0.051f, 0.012f, 0.065f}, 0.8f, gold);
-        root->addChild(outline);
-
-        if (auto* star = CCSpriteFrameCache::sharedSpriteFrameCache()->spriteFrameByName("starAnim_005.png")) {
-            for (float x : {-ControlHalfWidth, ControlHalfWidth}) {
-                auto* marker = CCSprite::createWithSpriteFrame(star);
-                marker->setColor({255, 222, 105});
-                marker->setScale(0.85f);
-                marker->setPosition({x, height});
-                root->addChild(marker);
-            }
-        }
-        if (!withScore) return;
-
+    void init(CCNode* parent, int z, CCSize size) {
         board = CCNode::create();
-        board->setPosition({0.f, height + 13.f});
-        root->addChild(board);
+        board->setPosition({size.width * 0.5f, size.height - TopMargin});
+        parent->addChild(board, z);
         auto* panel = CCDrawNode::create();
-        CCPoint box[]{{-37.f, -9.f}, {37.f, -9.f}, {37.f, 9.f}, {-37.f, 9.f}};
-        panel->drawPolygon(box, 4, {0.035f, 0.075f, 0.15f, 0.95f}, 0.7f, gold);
+        CCPoint box[]{{-42.f, -10.f}, {42.f, -10.f}, {42.f, 10.f}, {-42.f, 10.f}};
+        panel->drawPolygon(box, 4, {0.035f, 0.075f, 0.15f, 0.95f}, 0.7f, {0.48f, 0.60f, 0.72f, 0.9f});
         board->addChild(panel);
 
-        left = addLabel("0", -19.f, {46, 230, 255});
+        left = addLabel("0", -23.f, {46, 230, 255});
         addLabel("-", 0.f, {255, 250, 231});
-        right = addLabel("0", 19.f, {255, 148, 54});
+        right = addLabel("0", 23.f, {255, 148, 54});
     }
 
     CCLabelBMFont* addLabel(char const* text, float x, ccColor3B color) {
@@ -186,8 +236,8 @@ struct ControlPointView {
         return label;
     }
 
-    void update(ArenaScore score, bool visible) {
-        if (!board) return;
+    void update(ArenaScore score, bool visible, CCSize size) {
+        board->setPosition({size.width * 0.5f, size.height - TopMargin});
         board->setVisible(visible);
         if (score == displayed) return;
         left->setString(fmt::format("{}", score.left).c_str());
@@ -431,10 +481,50 @@ private:
 
 void showRoomBrowser(char const* message = nullptr);
 
-CCScene* makeArenaScene(SpawnSide side, std::shared_ptr<MatchClient> match = nullptr) {
-    auto* level = makeArena(side, std::move(match));
+CCScene* makeArenaScene(SpawnSide side, std::shared_ptr<MatchClient> match,
+    std::shared_ptr<ArenaMap const> map) {
+    auto* level = makeArena(side, std::move(match), std::move(map));
     return level ? PlayLayer::scene(level, false) : nullptr;
 }
+
+class ArenaMapPicker final : public Popup {
+public:
+    static ArenaMapPicker* create(std::function<void(ArenaMapId)> choose) {
+        auto* popup = new ArenaMapPicker();
+        if (!popup->init(std::move(choose))) {
+            delete popup;
+            return nullptr;
+        }
+        popup->autorelease();
+        return popup;
+    }
+
+private:
+    bool init(std::function<void(ArenaMapId)> choose) {
+        if (!Popup::init(278.f, 150.f)) return false;
+        m_choose = std::move(choose);
+        setTitle("Choose Arena");
+        float y = 82.f;
+        for (auto const id : {ArenaMapId::Classic, ArenaMapId::GrandArena}) {
+            auto* button = CCMenuItemSpriteExtra::create(ButtonSprite::create(arenaMapName(id), 0.50f),
+                this, menu_selector(ArenaMapPicker::onChoose));
+            button->setTag(static_cast<int>(id));
+            button->setPosition({139.f, y});
+            m_buttonMenu->addChild(button);
+            y -= 38.f;
+        }
+        return true;
+    }
+
+    void onChoose(CCObject* sender) {
+        auto const id = static_cast<ArenaMapId>(sender->getTag());
+        auto choose = std::move(m_choose);
+        onClose(nullptr);
+        choose(id);
+    }
+
+    std::function<void(ArenaMapId)> m_choose;
+};
 
 class ArenaLobbyPopup final : public Popup {
 public:
@@ -450,19 +540,21 @@ public:
 
 private:
     bool init(std::shared_ptr<MatchClient> match) {
-        if (!Popup::init(338.f, 208.f)) return false;
+        if (!Popup::init(350.f, 252.f)) return false;
         m_match = std::move(match);
         setTitle("BattleDash Ready Room");
 
         bool const host = m_match->side() == SpawnSide::Left;
-        addLabel(host ? "Host (You)" : "Host", {87.f, 150.f}, 0.5f)->setColor({46, 230, 255});
-        addLabel(host ? "Guest" : "Guest (You)", {251.f, 150.f}, 0.5f)->setColor({255, 148, 48});
-        m_hostStatus = addLabel("", {87.f, 120.f}, 0.43f);
-        m_guestStatus = addLabel("", {251.f, 120.f}, 0.43f);
-        m_status = addLabel("", {169.f, 77.f}, 0.38f);
-        addButton("Leave", 81.f, menu_selector(ArenaLobbyPopup::onClose));
-        m_ready = addButton("Ready", 247.f, menu_selector(ArenaLobbyPopup::onReady));
-        m_cancel = addButton("Cancel Ready", 247.f, menu_selector(ArenaLobbyPopup::onCancelReady));
+        addLabel(host ? "Host (You)" : "Host", {90.f, 194.f}, 0.5f)->setColor({46, 230, 255});
+        addLabel(host ? "Guest" : "Guest (You)", {260.f, 194.f}, 0.5f)->setColor({255, 148, 48});
+        m_hostStatus = addLabel("", {90.f, 165.f}, 0.43f);
+        m_guestStatus = addLabel("", {260.f, 165.f}, 0.43f);
+        m_mapName = addLabel("", {175.f, 124.f}, 0.40f);
+        m_status = addLabel("", {175.f, 88.f}, 0.33f);
+        addButton("Leave", 53.f, menu_selector(ArenaLobbyPopup::onClose));
+        m_ready = addButton("Ready", 282.f, menu_selector(ArenaLobbyPopup::onReady));
+        m_cancel = addButton("Cancel Ready", 282.f, menu_selector(ArenaLobbyPopup::onCancelReady));
+        if (host) m_maps = addButton("Change Map", 165.f, menu_selector(ArenaLobbyPopup::onMaps));
         refresh();
         scheduleUpdate();
         return true;
@@ -477,7 +569,7 @@ private:
     }
 
     CCMenuItemSpriteExtra* addButton(char const* text, float x, SEL_MenuHandler action) {
-        auto* button = CCMenuItemSpriteExtra::create(ButtonSprite::create(text, 0.50f), this, action);
+        auto* button = CCMenuItemSpriteExtra::create(ButtonSprite::create(text, 0.43f), this, action);
         button->setPosition({x, 32.f});
         m_buttonMenu->addChild(button);
         return button;
@@ -493,6 +585,31 @@ private:
         refresh();
     }
 
+    void onMaps(CCObject*) {
+        if (auto* picker = ArenaMapPicker::create([self = Ref(this)](ArenaMapId id) {
+            if (self->m_match) self->m_match->requestMap(id);
+        })) picker->show();
+    }
+
+    void updateMap() {
+        auto const id = m_match->selectedMap();
+        if (id == m_seenMap) return;
+        m_seenMap = id;
+        m_map.reset();
+        m_mapError.clear();
+        if (id != ArenaMapId::Classic) {
+            auto map = loadBundledArena(id);
+            if (!map) {
+                m_mapError = "This arena is missing or invalid. Reinstall BattleDash.";
+                log::warn("BattleDash could not load {}: {}", arenaMapName(id), map.unwrapErr());
+                return;
+            }
+            m_map = std::make_shared<ArenaMap const>(std::move(map).unwrap());
+        }
+        m_match->markMapLoaded(id);
+        log::info("BattleDash selected bundled arena {}", arenaMapName(id));
+    }
+
     void refresh() {
         auto const& lobby = m_match->lobby();
         auto const showSeat = [&](CCLabelBMFont* label, SpawnSide side) {
@@ -503,12 +620,21 @@ private:
         showSeat(m_hostStatus, SpawnSide::Left);
         showSeat(m_guestStatus, SpawnSide::Right);
         bool const requested = m_match->lobbyReadyRequested();
+        bool const mapPending = m_match->mapChangePending();
+        bool const verified = m_match->hasLoadedMap() && !mapPending && m_mapError.empty();
         m_ready->setVisible(!requested);
-        m_ready->setEnabled(!requested);
+        m_ready->setEnabled(!requested && verified);
+        m_ready->setOpacity(verified ? 255 : 125);
         m_cancel->setVisible(requested);
         m_cancel->setEnabled(requested);
-        m_status->setString(lobby.ready(m_match->side()) != requested ? "Updating..." :
+        if (m_maps) m_maps->setEnabled(!mapPending);
+        m_mapName->setString(arenaMapName(m_match->selectedMap()));
+        m_mapName->limitLabelWidth(320.f, 0.40f, 0.08f);
+        m_status->setString(mapPending ? "Changing map..." : !m_mapError.empty() ? m_mapError.c_str() :
+            !verified ? "Loading bundled arena..." :
+            lobby.ready(m_match->side()) != requested ? "Updating..." :
             !lobby.present(SpawnSide::Right) ? "Waiting for a player..." : "Both players must be ready.");
+        m_status->limitLabelWidth(325.f, 0.33f, 0.08f);
     }
 
     void update(float) override {
@@ -517,7 +643,11 @@ private:
         if (isRoomError(phase)) {
             returnToBrowser(phase == RoomPhase::Closed ? "Room closed." : roomError(phase));
         } else if (phase == RoomPhase::Loading) {
-            if (auto* scene = makeArenaScene(m_match->side(), m_match)) {
+            if (!m_match->hasLoadedMap() || (m_match->selectedMap() != ArenaMapId::Classic && !m_map)) {
+                returnToBrowser("Could not open the selected arena.");
+                return;
+            }
+            if (auto* scene = makeArenaScene(m_match->side(), m_match, m_map)) {
                 m_match.reset();
                 dismiss();
                 geode::cocos::switchToScene(scene);
@@ -525,6 +655,7 @@ private:
                 returnToBrowser("Could not open the arena.");
             }
         } else {
+            updateMap();
             refresh();
         }
     }
@@ -544,11 +675,16 @@ private:
     void onClose(CCObject*) override { returnToBrowser(nullptr); }
 
     std::shared_ptr<MatchClient> m_match;
+    std::shared_ptr<ArenaMap const> m_map;
+    ArenaMapId m_seenMap = ArenaMapId::None;
+    std::string m_mapError;
     CCLabelBMFont* m_hostStatus = nullptr;
     CCLabelBMFont* m_guestStatus = nullptr;
     CCLabelBMFont* m_status = nullptr;
+    CCLabelBMFont* m_mapName = nullptr;
     CCMenuItemSpriteExtra* m_ready = nullptr;
     CCMenuItemSpriteExtra* m_cancel = nullptr;
+    CCMenuItemSpriteExtra* m_maps = nullptr;
 };
 
 class ArenaPopup final : public Popup {
@@ -616,11 +752,7 @@ private:
         m_next->setTag(1);
         m_roomHint = makeLabel("", {178.f, 72.f}, 0.40f);
 
-        m_host = addButton("Host LAN", {65.f, 24.f}, menu_selector(ArenaPopup::onHost), 0.48f);
-        m_left = addButton("Practice Left", {178.f, 24.f}, menu_selector(ArenaPopup::onPractice), 0.46f);
-        m_right = addButton("Practice Right", {291.f, 24.f}, menu_selector(ArenaPopup::onPractice), 0.46f);
-        m_left->setTag(static_cast<int>(SpawnSide::Left));
-        m_right->setTag(static_cast<int>(SpawnSide::Right));
+        m_host = addButton("Host LAN", {178.f, 24.f}, menu_selector(ArenaPopup::onHost), 0.48f);
 
         m_status = makeLabel(message ? message : "", {178.f, 54.f}, 0.38f);
         m_browser.open(m_port);
@@ -649,8 +781,6 @@ private:
         m_host->setEnabled(!busy);
         m_view->setEnabled(!busy);
         m_refresh->setEnabled(!busy);
-        m_left->setEnabled(!busy);
-        m_right->setEnabled(!busy);
         refreshRooms();
     }
 
@@ -738,7 +868,7 @@ private:
             stopEmbeddedRelay();
             setBusy(false);
             m_status->setString(status == EmbeddedRelayStatus::PortUnavailable
-                ? "UDP port unavailable. Check mod settings." : "Built-in relay did not start.");
+                ? "UDP port unavailable." : "Built-in relay did not start.");
         }
     }
 
@@ -774,15 +904,6 @@ private:
         if (sender->getTag() > 0) ++m_page;
         else if (m_page > 0) --m_page;
         refreshRooms();
-    }
-
-    void onPractice(CCObject* sender) {
-        if (auto* scene = makeArenaScene(static_cast<SpawnSide>(sender->getTag()))) {
-            onClose(nullptr);
-            geode::cocos::switchToScene(scene);
-        } else {
-            m_status->setString("Could not open the arena.");
-        }
     }
 
     void update(float dt) override {
@@ -828,8 +949,6 @@ private:
     CCMenuItemSpriteExtra* m_host = nullptr;
     CCMenuItemSpriteExtra* m_view = nullptr;
     CCMenuItemSpriteExtra* m_refresh = nullptr;
-    CCMenuItemSpriteExtra* m_left = nullptr;
-    CCMenuItemSpriteExtra* m_right = nullptr;
     CCMenuItemSpriteExtra* m_prev = nullptr;
     CCMenuItemSpriteExtra* m_next = nullptr;
     std::array<RoomRow, RoomsPerPage> m_rows{};
@@ -984,6 +1103,7 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         std::optional<battledash::SpawnSide> spawn;
         CCSize cameraWindow{0.f, 0.f};
         std::shared_ptr<battledash::MatchClient> match;
+        battledash::ArenaMap const* bundledMap = nullptr;
         Ref<battledash::ArenaTicker> ticker;
         Ref<battledash::ArenaResultPopup> result;
         Ref<SimplePlayer> remote;
@@ -997,9 +1117,8 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         CCDrawNode* remoteShield = nullptr;
         battledash::FighterHud localHud;
         battledash::FighterHud remoteHud;
-        battledash::ControlPointView controlPoint;
+        battledash::ScoreHud scoreHud;
         battledash::ArenaHitEffects hitEffects;
-        battledash::FighterState practiceFighter;
         CCLabelBMFont* status = nullptr;
         std::uint32_t round = 0;
         std::uint32_t jump = 0;
@@ -1009,20 +1128,32 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         bool ready = false;
         bool playing = false;
         bool grounded = false;
+        bool canDoubleJump = false;
+        bool groundPressSeen = false;
+        bool airPressPending = false;
+        bool nativeOrbUsed = false;
         bool defeated = false;
+        bool environmentDeath = false;
     };
 
     bool init(GJGameLevel* level, bool dontCreateObjects) {
         m_fields->spawn = battledash::arenaSpawn(level);
         m_fields->match = battledash::arenaMatch(level);
+        auto* arena = battledash::arenaBinding(level);
+        m_fields->bundledMap = arena ? arena->map.get() : nullptr;
         if (!PlayLayer::init(level, dontCreateObjects)) {
             return false;
         }
         if (auto const side = m_fields->spawn; side && m_player1) {
             if (auto* parent = m_player1->getParent()) {
-                battledash::addSpawnMarker(parent, battledash::SpawnSide::Left, battledash::LeftColor);
-                battledash::addSpawnMarker(parent, battledash::SpawnSide::Right, battledash::RightColor);
-                m_fields->controlPoint.init(parent, m_player1->getZOrder() - 1, bool(m_fields->match));
+                if (auto* map = m_fields->bundledMap) {
+                    battledash::drawArenaMapMarkers(parent, m_player1->getZOrder() - 1, *map);
+                    log::info("BattleDash loaded bundled arena: {}", map->name);
+                } else {
+                    battledash::addArenaElements(parent, m_player1->getZOrder() - 1);
+                    battledash::addSpawnMarker(parent, battledash::SpawnSide::Left, battledash::LeftColor);
+                    battledash::addSpawnMarker(parent, battledash::SpawnSide::Right, battledash::RightColor);
+                }
                 m_fields->localSword = battledash::makeSword();
                 parent->addChild(m_fields->localSword, m_player1->getZOrder() + 1);
                 if (m_fields->match) {
@@ -1049,7 +1180,8 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
             auto* status = CCLabelBMFont::create("Loading both players...", "bigFont.fnt");
             status->setScale(0.45f);
             auto const size = CCDirector::get()->getWinSize();
-            status->setPosition({size.width * 0.5f, size.height - 24.f});
+            m_fields->scoreHud.init(this, 99, size);
+            status->setPosition({size.width * 0.5f, size.height - 43.f});
             addChild(status, 100);
             m_fields->status = status;
         }
@@ -1085,13 +1217,14 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
     void pauseGame(bool unfocused) {
         if (m_fields->match && (unfocused || m_fields->result)) return;
         PlayLayer::pauseGame(unfocused);
+        if (m_isPaused) clearJumpInput();
     }
 
     void startGame() {
         PlayLayer::startGame();
         if (auto const side = m_fields->spawn; side && m_player1) {
             placeAtSpawn(*side);
-            m_fields->grounded = false;
+            resetDoubleJump();
             m_fields->cameraWindow = CCSize{0.f, 0.f};
             if (m_fields->match) {
                 m_player1->releaseAllButtons();
@@ -1109,10 +1242,35 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
     void resetLevel() {
         PlayLayer::resetLevel();
         if (auto const side = m_fields->spawn; side && m_player1) {
+            resetDoubleJump();
             placeAtSpawn(*side);
-            m_fields->grounded = false;
             m_fields->cameraWindow = CCSize{0.f, 0.f};
         }
+    }
+
+    void destroyPlayer(PlayerObject* player, GameObject* object) {
+        auto* fields = m_fields.self();
+        if (!fields->bundledMap || !fields->match || !fields->ready || !player || player != m_player1) {
+            PlayLayer::destroyPlayer(player, object);
+            return;
+        }
+        // Geometry Dash handles this collision probe without killing the player.
+        // Preserve the native check before translating a collision into a scored death.
+        if (object && m_anticheatSpike && object->m_uniqueID == m_anticheatSpike->m_uniqueID) {
+            PlayLayer::destroyPlayer(player, object);
+            return;
+        }
+        if (!fields->playing || fields->defeated || player->m_isDead) return;
+        // BattleDash uses the relay's death effect and respawn instead of the level restart.
+        auto const position = player->getPosition();
+        log::debug("BattleDash arena death: life {}, object #{}, position ({:.1f}, {:.1f})",
+            fields->life, object ? object->m_objectID : 0, position.x, position.y);
+        fields->environmentDeath = true;
+        fields->defeated = true;
+        resetDoubleJump();
+        player->releaseAllButtons();
+        player->m_isDead = true;
+        player->setVisible(false);
     }
 
     void postUpdate(float dt) {
@@ -1120,7 +1278,11 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         if (!m_fields->spawn) {
             return;
         }
-        if (m_player1) observeJump();
+        if (m_player1) {
+            observeJump();
+            if (!m_fields->bundledMap) updatePortals();
+        }
+        if (m_fields->bundledMap) return;
 
         auto const window = CCDirector::get()->getWinSize();
         if (window.width == m_fields->cameraWindow.width && window.height == m_fields->cameraWindow.height) {
@@ -1137,12 +1299,68 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         m_fields->cameraWindow = window;
     }
 
+    void updatePortals() {
+        auto* fields = m_fields.self();
+        if (m_isPaused || m_player1->m_isDead || fields->defeated ||
+            (fields->match && (!fields->ready || !fields->match->canPlay()))) return;
+
+        auto const position = m_player1->getPosition();
+        for (auto const& portal : battledash::ArenaPortals) {
+            if (std::abs(position.x - portal.entrance.x) > 13.f ||
+                std::abs(position.y - portal.entrance.y) > 24.f) continue;
+            movePlayerTo(portal.exit);
+            m_player1->m_yVelocity = 0.0;
+            fields->grounded = false;
+            return;
+        }
+    }
+
     void placeAtSpawn(battledash::SpawnSide side) {
-        auto const position = battledash::spawnPosition(side);
+        auto* map = m_fields->bundledMap;
+        movePlayerTo(map ? map->spawn[static_cast<std::size_t>(side)] : battledash::spawnPosition(side));
+    }
+
+    void levelComplete() {
+        if (!m_fields->bundledMap) PlayLayer::levelComplete();
+    }
+
+    void activatePlatformerEndTrigger(EndTriggerGameObject* object, std::vector<int> const& remapKeys) {
+        if (!m_fields->bundledMap) PlayLayer::activatePlatformerEndTrigger(object, remapKeys);
+    }
+
+    void movePlayerTo(CCPoint const& position) {
         // Platformer integrates this position separately from the sprite transform.
         m_player1->m_position = position;
         m_player1->setPosition(position);
         m_player1->setLastPosition(position);
+    }
+
+    void clearJumpInput() {
+        m_fields->groundPressSeen = false;
+        m_fields->airPressPending = false;
+        m_fields->nativeOrbUsed = false;
+    }
+
+    void resetDoubleJump() {
+        m_fields->grounded = false;
+        m_fields->canDoubleJump = false;
+        clearJumpInput();
+    }
+
+    void onFreshJumpPress() {
+        auto* fields = m_fields.self();
+        if (m_isPaused || fields->defeated || m_player1->m_isDead || !fields->match->canPlay()) return;
+        if (m_player1->m_isOnGround && !fields->groundPressSeen) {
+            fields->canDoubleJump = false;
+            fields->grounded = fields->groundPressSeen = true;
+            return;
+        }
+        fields->airPressPending = true;
+        fields->nativeOrbUsed = false;
+    }
+
+    void onNativeOrbUsed() {
+        m_fields->nativeOrbUsed = m_fields->airPressPending;
     }
 
     void observeJump() {
@@ -1151,17 +1369,32 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         // Use native takeoff so buffered/held jumps work and walking off a step stays unarmed.
         bool const tookOff = fields->grounded && !grounded && m_player1->m_yVelocity > 0.0;
         fields->grounded = grounded;
-        if (tookOff && !m_player1->m_isDead && !fields->defeated) {
-            if (fields->match) {
-                if (fields->match->canPlay()) ++fields->jump;
-            } else if (fields->practiceFighter.swingProgress() >= 1.f) {
-                fields->practiceFighter.swingEnd = std::chrono::steady_clock::now() +
-                    std::chrono::milliseconds(battledash::SwingDurationMs);
-            }
+        bool const airPress = fields->airPressPending;
+        bool const mapOrbWon = fields->nativeOrbUsed;
+        clearJumpInput();
+        if (m_player1->m_isDead || fields->defeated || !fields->match || !fields->match->canPlay()) return;
+        if (grounded) {
+            fields->canDoubleJump = false;
+            return;
         }
-        if (!fields->match) {
-            battledash::poseSword(fields->localSword, m_player1, *fields->spawn, fields->practiceFighter.swingProgress());
+        if (tookOff) {
+            ++fields->jump;
+            fields->canDoubleJump = true;
         }
+        if (!airPress || !fields->canDoubleJump) return;
+        if (mapOrbWon) {
+            log::debug("BattleDash map Orb used; double jump still available (jump {})", fields->jump);
+            return;
+        }
+        auto const position = m_player1->getPosition();
+        auto const previousVelocity = m_player1->m_yVelocity;
+        // The regular Cube's native yellow Orb uses the full m_yStart impulse.
+        m_player1->boostPlayer(static_cast<float>(m_player1->m_yStart));
+        m_player1->m_ringJumpedSincePress = true;
+        m_player1->m_jumpBuffered = false;
+        fields->canDoubleJump = false;
+        log::debug("BattleDash double jump {} at ({:.1f}, {:.1f}); velocity {:.2f} -> {:.2f}",
+            fields->jump, position.x, position.y, previousVelocity, m_player1->m_yVelocity);
     }
 
     void applyFighter(battledash::FighterState const& fighter) {
@@ -1171,16 +1404,20 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
             fields->life = fighter.life;
             restoreAtSpawn();
         } else if (fighter.health == 0) {
+            fields->environmentDeath = false;
             if (!fields->defeated) m_player1->releaseAllButtons();
             fields->defeated = true;
+            resetDoubleJump();
             m_player1->setVisible(false);
         }
     }
 
     void restoreAtSpawn() {
         m_fields->defeated = false;
-        m_fields->grounded = false;
+        m_fields->environmentDeath = false;
+        resetDoubleJump();
         if (!m_player1) return;
+        m_player1->m_isDead = false;
         m_player1->releaseAllButtons();
         m_player1->m_yVelocity = 0.0;
         m_player1->m_platformerXVelocity = 0.0;
@@ -1259,7 +1496,7 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
                 m_player1->m_isDead || fields->defeated || !m_player1->isVisible() ? 0u : AvatarState::Visible};
         }
         match.tick(fields->ready ? fields->round : 0, avatar, fields->jump, fields->life,
-            localAppearance.glow, fields->localDeathEffect);
+            localAppearance.glow, fields->localDeathEffect, fields->environmentDeath);
         auto const phase = match.phase();
         if (match.round().number != fields->round) prepareRound(match.round().number);
         bool const playing = match.canPlay();
@@ -1267,16 +1504,16 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
             log::info("BattleDash LAN started on the {} side", *fields->spawn == battledash::SpawnSide::Left ? "left" : "right");
         } else if (!playing && fields->playing && m_player1) {
             m_player1->releaseAllButtons();
+            resetDoubleJump();
         }
         fields->playing = playing;
         bool const roomError = battledash::isRoomError(phase);
         bool const finished = phase == RoomPhase::Finished;
-        fields->controlPoint.update(match.score(), !roomError || fields->result);
-
         auto const size = CCDirector::get()->getWinSize();
+        fields->scoreHud.update(match.score(), !roomError || fields->result, size);
         if (playing || finished) applyFighter(match.selfFighter());
         updateResult(match);
-        fields->status->setPosition({size.width * 0.5f, size.height - 24.f});
+        fields->status->setPosition({size.width * 0.5f, size.height - 43.f});
         fields->status->setVisible(!fields->result && (!playing || fields->defeated));
         if (roomError) {
             fields->status->setString(battledash::roomError(phase));
@@ -1340,12 +1577,42 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         }
 
         auto const current = remote->getPosition();
-        bool const snap = created || respawned || !remote->isVisible() || std::hypot(avatar.x - current.x, avatar.y - current.y) > 150.f;
+        bool const snap = created || respawned || !remote->isVisible() ||
+            std::hypot(avatar.x - current.x, avatar.y - current.y) > battledash::PortalSnapDistance;
         auto const blend = snap ? 1.f : 1.f - std::exp(-18.f * std::clamp(dt, 0.f, 0.1f));
         remote->setPosition({current.x + (avatar.x - current.x) * blend, current.y + (avatar.y - current.y) * blend});
         auto const angle = remote->getRotation();
         remote->setRotation(snap ? avatar.rotation : angle + std::remainder(avatar.rotation - angle, 360.f) * blend);
         remote->setVisible(true);
+    }
+};
+
+class $modify(BattleDashArenaJumpInput, PlayerObject) {
+    BattleDashArenaPlayLayer* arenaPlayLayer() {
+        auto* play = PlayLayer::get();
+        if (!play || m_gameLayer != play || play->m_player1 != this || !battledash::arenaMatch(play->m_level)) {
+            return nullptr;
+        }
+        return static_cast<BattleDashArenaPlayLayer*>(play);
+    }
+
+    bool pushButton(PlayerButton button) {
+        if (button == PlayerButton::Jump) {
+            auto const held = m_holdingButtons.find(static_cast<int>(button));
+            if (held == m_holdingButtons.end() || !held->second) {
+                if (auto* play = arenaPlayLayer()) play->onFreshJumpPress();
+            }
+        }
+        return PlayerObject::pushButton(button);
+    }
+
+    void ringJump(RingObject* object, bool skipCheck) {
+        bool const usedRing = m_usedRingThisStep;
+        bool const jumped = m_ringJumpedSincePress;
+        PlayerObject::ringJump(object, skipCheck);
+        if ((!usedRing && m_usedRingThisStep) || (!jumped && m_ringJumpedSincePress)) {
+            if (auto* play = arenaPlayLayer()) play->onNativeOrbUsed();
+        }
     }
 };
 
@@ -1355,7 +1622,8 @@ class $modify(BattleDashArenaInput, GJBaseGameLayer) {
             auto* play = PlayLayer::get();
             if (static_cast<GJBaseGameLayer*>(play) == static_cast<GJBaseGameLayer*>(this)) {
                 if (auto match = battledash::arenaMatch(play->m_level);
-                    match && (!match->canPlay() || match->selfFighter().health == 0)) return;
+                    match && (!match->canPlay() || match->selfFighter().health == 0 ||
+                        (play->m_player1 && play->m_player1->m_isDead))) return;
             }
         }
         GJBaseGameLayer::handleButton(down, button, isPlayer1);
