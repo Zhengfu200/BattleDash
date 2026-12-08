@@ -32,7 +32,7 @@ namespace {
 
 constexpr char ArenaSpawnKey[] = "battledash.multiplayer/arena-spawn";
 constexpr char ArenaMatchKey[] = "battledash.multiplayer/arena-match";
-constexpr int ArenaVersion = RandomSkillArenaVersion;
+constexpr int ArenaVersion = NativeMiniArenaVersion;
 constexpr float MiniCubeScale = 0.6f;
 bool openRoomBrowserOnReturn = false;
 constexpr int TileSize = 30;
@@ -342,7 +342,8 @@ void poseTeamMarker(CCDrawNode* marker, CCNode* cube, bool inverted) {
     marker->setVisible(visible);
     if (visible) {
         // Put the marker in front of the arena floor even when the Cube is grounded.
-        auto const world = cube->getParent()->convertToWorldSpace(cube->getPosition() + CCPoint{0.f, inverted ? 22.f : -22.f});
+        auto const offset = 22.f * std::abs(cube->getScaleY()) * (inverted ? 1.f : -1.f);
+        auto const world = cube->getParent()->convertToWorldSpace(cube->getPosition() + CCPoint{0.f, offset});
         marker->setPosition(marker->getParent()->convertToNodeSpace(world));
     }
 }
@@ -394,40 +395,11 @@ struct SwordView {
     }
 };
 
-struct MiniCubeVisual {
-    struct SpriteScale {
-        Ref<CCSprite> sprite;
-        float x = 1.f;
-        float y = 1.f;
-    };
-    std::array<SpriteScale, 4> scaled{};
-
+struct MiniCubeForm {
     void update(PlayerObject* player, bool mini) {
-        // Scale the icon graphics. The native PlayerObject still drives physics and portals.
-        std::array<CCSprite*, 4> icons{};
-        if (player && mini) {
-            icons = {player->m_iconSprite, player->m_iconSpriteSecondary, player->m_iconGlow, player->m_iconSpriteWhitener};
-        }
-        for (std::size_t i = 0; i < scaled.size(); ++i) {
-            auto* icon = icons[i];
-            for (auto* parent = icon ? icon->getParent() : nullptr; parent; parent = parent->getParent()) {
-                if (std::ranges::find(icons, parent) != icons.end()) {
-                    icon = nullptr;
-                    break;
-                }
-            }
-            auto& scale = scaled[i];
-            if (icon != scale.sprite.data()) {
-                if (scale.sprite) {
-                    scale.sprite->setScaleX(scale.x);
-                    scale.sprite->setScaleY(scale.y);
-                }
-                scale = icon ? SpriteScale{icon, icon->getScaleX(), icon->getScaleY()} : SpriteScale{};
-            }
-            if (icon) {
-                icon->setScaleX(scale.x * MiniCubeScale);
-                icon->setScaleY(scale.y * MiniCubeScale);
-            }
+        // Native scale controls movement, jump physics and map collision as well as visuals.
+        if (player && (player->m_vehicleSize < 1.f) != mini) {
+            player->togglePlayerScale(mini, true);
         }
     }
 };
@@ -1325,7 +1297,7 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         battledash::CubeAppearance remoteAppearance;
         battledash::SwordView localSword;
         battledash::SwordView remoteSword;
-        battledash::MiniCubeVisual localMini;
+        battledash::MiniCubeForm localMini;
         battledash::SkillHud skillHud;
         CCDrawNode* localTeamMarker = nullptr;
         CCDrawNode* remoteTeamMarker = nullptr;
@@ -1604,8 +1576,9 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         }
         auto const position = m_player1->getPosition();
         auto const previousVelocity = m_player1->m_yVelocity;
-        // The regular Cube's native yellow Orb uses the full m_yStart impulse.
-        auto const impulse = static_cast<float>(m_player1->m_yStart);
+        // Match the native yellow Orb impulse for regular and mini Cubes.
+        auto const impulse = static_cast<float>(m_player1->m_yStart) *
+            (m_player1->m_vehicleSize < 1.f ? 0.8f : 1.f);
         m_player1->boostPlayer(m_player1->m_isUpsideDown ? -impulse : impulse);
         m_player1->m_ringJumpedSincePress = true;
         m_player1->m_jumpBuffered = false;
@@ -1635,6 +1608,7 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         resetDoubleJump();
         if (!m_player1) return;
         m_player1->m_isDead = false;
+        updateMiniCube();
         m_player1->releaseAllButtons();
         if (m_player1->m_isUpsideDown) flipGravity(m_player1, false, true);
         m_player1->m_yVelocity = 0.0;
@@ -1762,7 +1736,7 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         skillStates[static_cast<std::size_t>(ownSide)] = self.skill;
         skillStates[static_cast<std::size_t>(otherSide)] = peer.skill;
         fields->skillHud.update(size, skillsVisible, match.skillRefreshSeconds(), skillStates);
-        fields->localMini.update(m_player1, selfSkill == battledash::ArenaSkill::MiniCube);
+        updateMiniCube();
         updateRemote(match.peer(), peerAppearance, dt, peerLife != fields->peerLife, peerSkill == battledash::ArenaSkill::MiniCube);
         fields->peerLife = peerLife;
         std::array<battledash::ArenaHitEffects::FighterView, 2> fighters{};
@@ -1793,6 +1767,13 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         fields->remoteHud.updateNetwork(match.networkFor(otherSide));
         if (fields->localHud.root) fields->localHud.root->setVisible(showHealth || fields->result);
         if (fields->remoteHud.root) fields->remoteHud.root->setVisible(showHealth || fields->result);
+    }
+
+    void updateMiniCube() {
+        auto const& match = *m_fields->match;
+        auto const& skill = match.selfFighter().skill;
+        m_fields->localMini.update(m_player1, match.phase() == battledash::RoomPhase::Playing &&
+            skill.kind == battledash::ArenaSkill::MiniCube && skill.secondsLeft() > 0.f);
     }
 
     void updateRemote(battledash::AvatarState const& avatar, battledash::CubeAppearance const& appearance, float dt, bool respawned, bool mini) {
@@ -1843,6 +1824,7 @@ class $modify(BattleDashArenaJumpInput, PlayerObject) {
         // Keep the map's speed setting available to jumps, portals and subsequent steps.
         auto* play = m_isPlatformer && !m_isDead ? arenaPlayLayer() : nullptr;
         if (play) {
+            play->updateMiniCube();
             auto const& match = *play->m_fields->match;
             auto const& fighter = match.selfFighter();
             if (match.phase() == battledash::RoomPhase::Playing && fighter.health &&

@@ -41,6 +41,7 @@ const retiredMapArenaVersion = 19;
 const arena67Version = 20;
 const randomSkillArenaVersion = 21;
 const expandedSkillArenaVersion = 22;
+const nativeMiniArenaVersion = 23;
 const floorSpikeArenaVersion = 11;
 const mapsArenaVersion = 12;
 const killScoreArenaVersion = 13;
@@ -75,7 +76,7 @@ function newCombat(version, mapId = 0) {
     const hasDefaultSpike = mapId === 0 &&
         [floorSpikeArenaVersion, mapsArenaVersion, killScoreArenaVersion, bundledArenaVersion,
             nativeCollisionArenaVersion, doubleJumpArenaVersion, retiredMapArenaVersion, arena67Version,
-            randomSkillArenaVersion, expandedSkillArenaVersion].includes(version);
+            randomSkillArenaVersion, expandedSkillArenaVersion, nativeMiniArenaVersion].includes(version);
     return createCombat(hasDefaultSpike, bundledArenaSpawns[mapId]);
 }
 

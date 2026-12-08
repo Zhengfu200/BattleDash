@@ -274,7 +274,7 @@ function startNetworkMatch(rules = networkRules, mapId = 0, options) {
 }
 
 const arenaWithSpike = { ...shieldRules, version: 11 };
-const currentArena = { ...shieldRules, version: 22, map: true };
+const currentArena = { ...shieldRules, version: 23, map: true };
 const [[grandLeftX, grandLeftY], [grandRightX, grandRightY]] = bundledArenaSpawns[1];
 
 test('Arena 67 loads for both seats and clears inverted gravity in relayed respawn poses', () => {

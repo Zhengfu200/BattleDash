@@ -67,6 +67,7 @@ inline constexpr std::uint32_t SwingDurationMs = 450;
 inline constexpr std::uint32_t ShieldDurationMs = 450;
 inline constexpr std::uint32_t ShieldCooldownMs = 2500;
 inline constexpr std::uint32_t RandomSkillArenaVersion = 22;
+inline constexpr std::uint32_t NativeMiniArenaVersion = 23;
 inline constexpr std::uint32_t SkillRefreshMs = 20000;
 inline constexpr std::uint32_t SkillDurationMs = 10000;
 inline constexpr std::uint32_t InvincibleShieldDurationMs = 5000;

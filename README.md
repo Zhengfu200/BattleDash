@@ -2,7 +2,7 @@
 
 适用于 Windows x64、Geometry Dash **2.2091** 和 Geode **6.1.0**。
 
-[下载 BattleDash v0.25.0](https://github.com/Zhengfu200/BattleDash/releases/download/v0.25.0/battledash.multiplayer.geode)
+[下载 BattleDash v0.25.1](https://github.com/Zhengfu200/BattleDash/releases/download/v0.25.1/battledash.multiplayer.geode)
 
 开发进度与验收记录见 [项目交接日志](docs/PROJECT-LOG.md)。
 
@@ -23,7 +23,7 @@
 | 技能 | 持续时间 | 效果 |
 | --- | --- | --- |
 | Dual Swords 双剑 | 10 秒 | 两把剑相隔 180° 一起旋转，每圈最多命中一次，一次扣两格血。 |
-| Mini Cube | 10 秒 | 方块和剑击受击框缩到普通尺寸的 60%，移动、跳跃和地图碰撞沿用普通 Cube 规则。 |
+| Mini Cube | 10 秒 | 切换为原版 mini Cube，移动、跳跃、Orb／Pad 和地图碰撞均使用原生 mini 规则，剑击受击框为普通尺寸的 60%。到期恢复普通 Cube。 |
 | Long Sword 长剑 | 10 秒 | 剑刃长度加倍，剑尖距角色中心从 57 增至 82 个游戏单位。 |
 | Invincible Shield 无敌盾 | 5 秒 | 自动格挡任意次数的敌方剑击。地图伤害照常结算，同时开右键盾时优先使用技能盾。 |
 | Quad Swords 四剑 | 5 秒 | 四把剑相隔 90°，每把剑在同一次挥剑中均可独立扣一格血。 |

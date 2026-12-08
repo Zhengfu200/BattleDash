@@ -277,3 +277,11 @@ BattleDash `v0.15.0` 面向 Windows x64、Geometry Dash `2.2091` 和 Geode `6.1.
 
 - 本次发布覆盖八种随机技能、爱心 HUD、像素波纹护盾与 Arena 67 配乐。README 和安装说明切换至 v0.25.0，并补齐八种技能的时长。
 - 本次 Windows Release 重新构建通过，四套测试 49 项通过，包内清单的版本、七份资源及 Windows DLL 均已核对。实机逐项验收情况见上方的 UI 与配乐记录。
+
+## 2026-12-08｜v0.25.1 Mini Cube 原生物理
+
+- 按用户要求将 Mini Cube 从图标缩小改为原版 mini 形态。`src/Arena.cpp` 调用 `PlayerObject::togglePlayerScale`，由原版控制移动、首跳、Orb／Pad 和地图碰撞；二段跳按 mini 黄色 Orb 的 0.8 倍冲量处理。远端仍由同步位置显示轨迹，剑击受击框保持 60%。阵营标记按实际尺寸摆放。
+- 每次原生移动更新前核对技能形态，复活时重新应用剩余技能，到期、结束对局及重赛恢复普通形态。版本提升至 v0.25.1，协议 23 隔离旧的仅视觉 mini 客户端；中继保留经典图尖刺。相关文件：`src/Arena.cpp`、`src/MatchClient.hpp`、`server/arena-room.mjs`、两份房间测试、`CMakeLists.txt`、`mod.json`、README 和安装说明。
+- 原目录存在另一会话未完成的改动，本轮在独立 worktree `D:/Project/BattleDash-native-mini`、分支 `feat/native-mini-cube` 实施，未覆盖原目录源码或测试安装。
+- 验证：最终四套 Node.js 回归 49 项通过，含协议 22 客户端被协议 23 房间拒绝。只读核对本机 GD 2.2091 `togglePlayerScale`（RVA `0x4fecb0`）写入 0.6 原生尺寸；`ringJump`（RVA `0x4f6f50`）的尺寸分支读取 0.8 浮点系数。Windows Release 构建及 Geode 打包通过；`python tools/verify-native-mini-package.py` 确认包内版本、DLL 和全部七份资源与工作区逐字节一致。安装包为 `build/native-mini/battledash.multiplayer.geode`，SHA-256 `693b4323ae9945c115cd489e9421d19682438057a846cda9b9fa5363f1c11412`。`git diff --check` 通过。首次配置因 CPM 下载超时失败，复制本机 SHA-256 匹配的既有 CPM 缓存后构建成功。
+- 本机双开验收：将同一 SHA-256 安装包部署至隔离 Host 与 Guest 后启动，双方 Geode 日志确认加载 v0.25.1、协议 23，并于 11:03:18 从左右席位在经典图开局。画面确认双方已连接；日志记录两端二段跳，客机另记录原版地图 Orb 优先触发。用户已确认本机 Mini Cube 原生移动、跳跃和地图碰撞验收成功。实际双机 LAN 表现仍待验收。
