@@ -285,3 +285,8 @@ BattleDash `v0.15.0` 面向 Windows x64、Geometry Dash `2.2091` 和 Geode `6.1.
 - 原目录存在另一会话未完成的改动，本轮在独立 worktree `D:/Project/BattleDash-native-mini`、分支 `feat/native-mini-cube` 实施，未覆盖原目录源码或测试安装。
 - 验证：最终四套 Node.js 回归 49 项通过，含协议 22 客户端被协议 23 房间拒绝。只读核对本机 GD 2.2091 `togglePlayerScale`（RVA `0x4fecb0`）写入 0.6 原生尺寸；`ringJump`（RVA `0x4f6f50`）的尺寸分支读取 0.8 浮点系数。Windows Release 构建及 Geode 打包通过；`python tools/verify-native-mini-package.py` 确认包内版本、DLL 和全部七份资源与工作区逐字节一致。安装包为 `build/native-mini/battledash.multiplayer.geode`，SHA-256 `693b4323ae9945c115cd489e9421d19682438057a846cda9b9fa5363f1c11412`。`git diff --check` 通过。首次配置因 CPM 下载超时失败，复制本机 SHA-256 匹配的既有 CPM 缓存后构建成功。
 - 本机双开验收：将同一 SHA-256 安装包部署至隔离 Host 与 Guest 后启动，双方 Geode 日志确认加载 v0.25.1、协议 23，并于 11:03:18 从左右席位在经典图开局。画面确认双方已连接；日志记录两端二段跳，客机另记录原版地图 Orb 优先触发。用户已确认本机 Mini Cube 原生移动、跳跃和地图碰撞验收成功。实际双机 LAN 表现仍待验收。
+
+## 2026-12-08｜GitHub 发布 v0.25.1
+
+- 源码提交 `41a8ea9` 已推送至 `main`，带注释标签 `v0.25.1`。GitHub Release 已发布：[v0.25.1](https://github.com/Zhengfu200/BattleDash/releases/tag/v0.25.1)，唯一附件为 `battledash.multiplayer.geode`。
+- GitHub 附件元数据为 35,843,263 字节、SHA-256 `693b4323ae9945c115cd489e9421d19682438057a846cda9b9fa5363f1c11412`。通过公开下载链接重新下载后，本地计算的大小和 SHA-256 相同。Release 说明已声明 Mini Cube 原生物理、协议 23 和双方必须统一安装 v0.25.1。
