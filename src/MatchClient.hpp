@@ -11,6 +11,7 @@ namespace battledash {
 enum class SpawnSide : std::uint32_t { Left, Right };
 enum class RoomRole : std::uint32_t { Host = 1, Guest };
 enum class ArenaMapId : std::uint32_t { Classic, GrandArena, Arena67, None = 0xffffffffu };
+enum class LobbySkill : std::uint32_t { None, Fireball, Laser, HomingSpike, FreezeFireball };
 enum class RoomPhase : std::uint32_t {
     Connecting, Waiting, Loading, Countdown, Playing, NoRoom, Full, WrongArena, Closed, Timeout, Finished,
 };
@@ -32,9 +33,11 @@ struct LobbyState {
     std::uint32_t epoch = 0;
     std::uint32_t presentMask = 0;
     std::uint32_t readyMask = 0;
+    std::array<LobbySkill, 2> skills{};
 
     bool present(SpawnSide side) const { return (presentMask & (1u << static_cast<unsigned>(side))) != 0; }
     bool ready(SpawnSide side) const { return (readyMask & (1u << static_cast<unsigned>(side))) != 0; }
+    LobbySkill skill(SpawnSide side) const { return skills[static_cast<unsigned>(side)]; }
 };
 
 struct CubeAppearance {
@@ -67,7 +70,23 @@ inline constexpr std::uint32_t SwingDurationMs = 450;
 inline constexpr std::uint32_t ShieldDurationMs = 450;
 inline constexpr std::uint32_t ShieldCooldownMs = 2500;
 inline constexpr std::uint32_t RandomSkillArenaVersion = 22;
-inline constexpr std::uint32_t NativeMiniArenaVersion = 23;
+inline constexpr std::uint32_t ReadyRoomArenaVersion = 24;
+inline constexpr std::uint32_t EquippedSkillArenaVersion = 25;
+inline constexpr std::uint32_t CastCooldownMs = 5000;
+inline constexpr std::uint32_t FreezeDurationMs = 3000;
+inline constexpr float FireballSpeed = 450.f;
+inline constexpr float FireballRange = 150.f;
+inline constexpr float LaserSeconds = 0.18f;
+inline constexpr float HomingSeconds = 3.f;
+
+struct EquippedCast {
+    std::uint32_t id = 0;
+    LobbySkill skill = LobbySkill::None;
+    float x = 0.f;
+    float y = 0.f;
+    float heading = 0.f;
+    std::uint32_t ageMs = 0;
+};
 inline constexpr std::uint32_t SkillRefreshMs = 20000;
 inline constexpr std::uint32_t SkillDurationMs = 10000;
 inline constexpr std::uint32_t InvincibleShieldDurationMs = 5000;
@@ -131,12 +150,24 @@ public:
     void tick(std::uint32_t readyRound = 0, AvatarState local = {}, std::uint32_t jump = 0, std::uint32_t life = 0,
         std::uint32_t glow = 0, std::uint32_t deathEffect = 0, bool environmentDeath = false);
     void setLobbyReady(bool ready);
+    void setLobbyAppearance(CubeAppearance appearance) { m_lobbyAppearance = appearance; }
+    void selectLobbySkill(LobbySkill skill);
+    bool lobbySkillPending() const { return m_requestedLobbySkill != m_lobby.skill(m_side); }
+    bool canSelectLobbySkill() const;
     ArenaMapId selectedMap() const { return m_map; }
     bool hasLoadedMap() const { return m_map == m_loadedMap; }
     bool mapChangePending() const { return m_requestedMap != ArenaMapId::None; }
     void markMapLoaded(ArenaMapId map);
     void requestMap(ArenaMapId map);
     void requestShield();
+    void requestCast();
+    void cancelPendingCast() { m_pendingCast = 0; }
+    LobbySkill equippedSkill() const { return m_requestedLobbySkill; }
+    float castCooldownSeconds() const;
+    bool frozen(bool local) const;
+    AvatarState const& frozenPose() const { return m_frozenPose; }
+    EquippedCast const& cast(bool local) const { return m_casts[local ? 0 : 1]; }
+    float castAge(bool local) const;
     float shieldCooldownProgress() const;
     float skillRefreshSeconds() const;
     void requestRematch();
@@ -181,6 +212,8 @@ private:
     RoomCloseReason m_closeReason = RoomCloseReason::None;
     SpawnSide m_side = SpawnSide::Left;
     LobbyState m_lobby;
+    CubeAppearance m_lobbyAppearance;
+    LobbySkill m_requestedLobbySkill = LobbySkill::None;
     ArenaMapId m_map = ArenaMapId::Classic;
     ArenaMapId m_loadedMap = ArenaMapId::Classic;
     ArenaMapId m_requestedMap = ArenaMapId::None;
@@ -198,6 +231,14 @@ private:
     std::uint32_t m_pendingShield = 0;
     Clock::time_point m_shieldRequestExpires{};
     Clock::time_point m_shieldReadyAt{};
+    std::uint32_t m_castSequence = 0;
+    std::uint32_t m_pendingCast = 0;
+    Clock::time_point m_castRequestExpires{};
+    Clock::time_point m_castReadyAt{};
+    Clock::time_point m_castSampleAt{};
+    std::array<Clock::time_point, 2> m_frozenUntil{};
+    std::array<EquippedCast, 2> m_casts{};
+    AvatarState m_frozenPose;
     Clock::time_point m_skillRefreshAt{};
     std::uint32_t m_lastJump = 0;
     std::uint32_t m_lastLife = 0;

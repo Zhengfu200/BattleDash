@@ -278,6 +278,13 @@ BattleDash `v0.15.0` 面向 Windows x64、Geometry Dash `2.2091` 和 Geode `6.1.
 - 本次发布覆盖八种随机技能、爱心 HUD、像素波纹护盾与 Arena 67 配乐。README 和安装说明切换至 v0.25.0，并补齐八种技能的时长。
 - 本次 Windows Release 重新构建通过，四套测试 49 项通过，包内清单的版本、七份资源及 Windows DLL 均已核对。实机逐项验收情况见上方的 UI 与配乐记录。
 
+## 2026-12-07｜v0.25.0 本机双开启动验收准备
+
+- 将最新发行构建 `build/windows-2.2091/battledash.multiplayer.geode`（SHA-256 `D2DD1D5B984C667570528833C765FC85FD3D22C4DE78FF9D243409B9D66D538A`）同步部署至本机隔离房主 `.tools/game-v621-colosseum-Host/geode/mods/` 与客机 `.tools/game-v621-colosseum-Guest/geode/mods/`，避免使用上一轮未包含最新打包更新的旧哈希包。
+- 按先后顺序分步启动 `BattleDashColosseumHost.exe`（PID `9024`）与 `BattleDashColosseumGuest.exe`（PID `14680`），规避 Cocos2d 同时冷启动崩溃。两个 Geometry Dash 窗口均正常创建且处于可响应状态。
+- 启动日志 `.tools/game-v621-colosseum-Host/geode/logs/Geode 2026-12-07 17.58.47.log` 与 `.tools/game-v621-colosseum-Guest/geode/logs/Geode 2026-12-07 17.58.50.log` 第 88–103 行确认双端解压新包并成功加载 `battledash.multiplayer v0.25.0` 及全部对战钩子。
+- 待用户实机操作验收：双端进房选图、BD Arena 67 的《Electrodynamix》配乐、四颗像素爱心碎裂与回血动画、右键盾与无敌盾冲击波、以及八种随机技能实战表现。
+
 ## 2026-12-08｜v0.25.1 Mini Cube 原生物理
 
 - 按用户要求将 Mini Cube 从图标缩小改为原版 mini 形态。`src/Arena.cpp` 调用 `PlayerObject::togglePlayerScale`，由原版控制移动、首跳、Orb／Pad 和地图碰撞；二段跳按 mini 黄色 Orb 的 0.8 倍冲量处理。远端仍由同步位置显示轨迹，剑击受击框保持 60%。阵营标记按实际尺寸摆放。
@@ -290,3 +297,44 @@ BattleDash `v0.15.0` 面向 Windows x64、Geometry Dash `2.2091` 和 Geode `6.1.
 
 - 源码提交 `41a8ea9` 已推送至 `main`，带注释标签 `v0.25.1`。GitHub Release 已发布：[v0.25.1](https://github.com/Zhengfu200/BattleDash/releases/tag/v0.25.1)，唯一附件为 `battledash.multiplayer.geode`。
 - GitHub 附件元数据为 35,843,263 字节、SHA-256 `693b4323ae9945c115cd489e9421d19682438057a846cda9b9fa5363f1c11412`。通过公开下载链接重新下载后，本地计算的大小和 SHA-256 相同。Release 说明已声明 Mini Cube 原生物理、协议 23 和双方必须统一安装 v0.25.1。
+
+## 2026-12-08｜从 GitHub 同步 v0.25.1 源码
+
+- 从 `Zhengfu200/BattleDash` 拉取 `main`，将本地分支从 `eb77fcb` 快进到 `8d169ea`。远端与本地草稿都修改了 `src/Arena.cpp`，因此同步前用 stash `6ffd415` 保存源码草稿和原日志，并将 12 月 7 日的验收记录补回本日志。
+- 核对 GitHub 的 `main`、本地 `origin/main` 与 `HEAD` 指向同一提交，`mod.json` 为 v0.25.1。房间、中继和地图工具的四套 Node.js 测试共 49 项通过。双机 LAN 表现仍待实机验收。
+
+## 2026-12-08｜v0.26.0 左右对阵准备页
+
+- `src/Arena.cpp` 和 `src/ArenaAppearance.cpp` 将房主和客机固定在左右两侧，按原版图标库设置显示 Cube。中央使用原版 `GJ_versusBtn_001.png`，准备状态使用 `GJ_checkOn_001.png` 与 `GJ_checkOff_001.png`。点击本机状态行切换准备。
+- `src/MatchClient.*` 和 `server/arena-room.mjs` 在协议 24 的 264 字节报文中同步席位外观和技能预览。预览选项为 None、Long Sword、Super Speed、Heal。准备时锁定，取消准备后可选择。中继按房间、世代和包序号确认选择。换图保留预览并清空准备，客机席位腾空后从默认选项开始。预览用于准备页，比赛沿用随机技能。操作见 `docs/LAN-SETUP.md`。
+- Windows Release 构建和 Geode 打包成功。四套 Node.js 测试共 52 项通过，覆盖双向席位数据、锁定与取消、拒绝非法及乱序选择、换图、退出替换、超时和协议不匹配。`git diff --check` 通过。核对包内 Windows DLL、版本及七份资源。安装包为 `build/windows-2.2091/battledash.multiplayer.geode`，SHA-256 `0afbbd19113e224a136733ebe485429696e5e3e940f3749e3f76c87f00b72b61`。
+- 同机隔离实例均加载 v0.26.0，日志为 `Geode 2026-12-08 14.50.52.log` 和 `Geode 2026-12-08 14.52.06.log`。已看到房主准备页的原版 Versus、未勾选图标、空客位及技能预览菜单，实机选择 Long Sword 后房主页面显示该选择。用户按 Esc 停止桌面操作。双端截图、勾选与取消同步、换图后开局及双机 LAN 仍待实机验收。
+
+## 2026-12-08｜准备页双剑图标与行距
+
+- 按截图标注从原版 UHD 图集 `GJ_GameSheet04-uhd` 的 `GJ_versusBtn_001.png` 提取交叉双剑，制成透明的 `resources/ui/battledash-versus-swords.png`。`mod.json` 将新图纳入安装包。`src/Arena.cpp` 缩小本机技能按钮、略抬高技能标题，并下移双方整行准备图标和文字，拉开控件间距。
+- Windows Release 打包、`git diff --check` 和 52 项 Node.js 测试通过。已核对安装包中的透明双剑图片与源码一致。构建包 SHA-256 为 `cbd169a2322864d80708a05db561977275da0d0895aa3c52475c84d6bace16f7`。
+- 隔离房主实例实机画面已确认透明双剑、缩小后的技能按钮和下移的准备行。用户按 Esc 停止桌面操作。新版按钮点选和双方同时在场的布局待实机复核。
+
+## 2026-12-08｜v0.27.0 主动技能
+
+- 准备页加入 Fireball、Laser、Homing Spike 和 Freeze Fireball，默认 None，使用 E 施放。火球与冰冻火球使用游戏原版火球图层，追踪尖刺使用原版尖刺。双方看到场内攻击和冰封，本机 HUD 显示自己的技能与 5 秒冷却。
+- `server/arena-combat.mjs` 和 `server/arena-room.mjs` 统一结算穿地形攻击、格挡、伤害、冻结和冷却。每次施放最多结算一次命中。协议 25 沿用原有 264 字节前缀，在 344 字节包中同步施放确认、攻击和冻结状态，冷却只发给持有该技能的客户端。`src/MatchClient.*` 和 `src/Arena.cpp` 处理 E 键、防重复输入、场景特效、冻结的原地固定和私有 HUD。
+- Windows Release 构建成功，核对 `.geode` 中的版本、DLL、八份资源和中继脚本。包 SHA-256 为 `45a4f2754ac74dc1e3570839e205d2a3ab70bd5bdbf8da238ae3ae9ca7458a50`。四套 Node.js 测试共 59 项通过，新增覆盖射程与方向、追踪到期、格挡、施放去重、传送、冻结、死亡和重赛。`git diff --check` 通过。
+- 实机确认房主准备页列出全部四种技能，并可装备 Freeze Fireball。两端日志 `Geode 2026-12-08 15.29.17.log` 和 `Geode 2026-12-08 15.33.12.log` 显示加载 v0.27.0，并于 15:34:04 在经典图从左右席位开局。用户按 Esc 停止桌面操作。E 键实际施放、双端攻击画面、空中冰封与冷却可见性仍待按联机说明实机验收。
+
+## 2026-12-08｜重新双开供主动技能验收
+
+- 复用 `.tools/game-v6192-death-Host` 和 `.tools/game-v6192-death-Guest` 两套隔离实例。核对两端安装包与当前 v0.27.0 构建的 SHA-256 一致，依次启动房主和客机。两窗口均可响应，房主 PID 为 `31292`，客机 PID 为 `4588`。新日志分别为 `Geode 2026-12-08 15.39.44.log` 和 `Geode 2026-12-08 15.39.47.log`，均记录加载 v0.27.0。
+- 窗口留给用户建房、选技和准备。E 键施放、双端特效及冷却可见性由用户操作验收。
+
+## 2026-12-08｜v0.27.1 恢复移动与 Esc
+
+- `src/Arena.cpp` 移除对战计时器注册的键盘委托。该委托占据 Cocos2d 的顶层输入位置，导致原版游戏收不到移动和 Esc。改为在键盘分发时检测对战中首次按下 E，再把所有键盘事件传给原版分发器。
+- Windows Release 打包成功，59 项 Node.js 测试和 `git diff --check` 通过。安装包 SHA-256 为 `759ddc3eab8fd5faf9d2a05acd1d83f2a6e5fc32db3e943b84d80323edf4d906`。
+- 第一套隔离房主出现历史已有的 Cocos2d 主循环崩溃，换用 `.tools/game-v621-colosseum-Host` 和 `.tools/game-v621-colosseum-Guest`。两窗口均可响应。Geode 日志 `Geode 2026-12-08 15.56.45.log` 和 `Geode 2026-12-08 16.01.58.log` 确认加载 v0.27.1 与键盘分发钩子，两端于 16:02:26 开局。用户按 Esc 停止电脑操作，实际移动、Esc 暂停及 E 施放待用户复验。
+
+## 2026-12-08｜GitHub 发布 v0.27.1
+
+- 将左右对阵准备页、四种主动技能和键盘分发修复纳入同一次发布。README 和联机说明指向 v0.27.1 安装包，源码发布至 `Zhengfu200/BattleDash` 的 `main`。
+- 重新打包 Windows Release。59 项 Node.js 回归通过，核对包内清单、DLL、八份资源和三个中继脚本。发布附件 `battledash.multiplayer.geode` 为 35,885,061 字节，SHA-256 为 `99f11e2f1fdc0102fc5d730619d34719885779ebdbd63bcef62f21fc663a21cf`。本次发布沿用上一节的实机记录，移动、Esc 暂停及 E 施放待用户复验。

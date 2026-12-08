@@ -18,6 +18,8 @@ constexpr std::uint32_t RelayDisconnectMs = 6500;
 constexpr auto UnstableSilence = 1500ms;
 constexpr auto ClientTimeout = 5s;
 constexpr auto ShieldInputLifetime = 250ms;
+constexpr auto CastInputLifetime = 250ms;
+constexpr std::ptrdiff_t LegacyPacketSize = 264;
 
 struct RoomUpdate {
     std::uint32_t magic;
@@ -35,7 +37,8 @@ struct RoomUpdate {
     std::uint32_t rematch = 0;
     std::uint32_t lobbyEpoch = 0;
     std::uint32_t hitAck = 0;
-    std::array<std::uint32_t, 24> padding{};
+    LobbySkill lobbySkill = LobbySkill::None;
+    std::array<std::uint32_t, 23> padding{};
     std::uint32_t glow = 0;
     std::uint32_t deathEffect = 0;
     std::uint32_t environmentDeath = 0;
@@ -46,6 +49,8 @@ struct RoomUpdate {
     std::array<std::uint32_t, 3> reservedShield{};
     ArenaMapId loadedMap = ArenaMapId::None;
     ArenaMapId requestedMap = ArenaMapId::None;
+    std::uint32_t castRequest = 0;
+    std::array<std::uint32_t, 19> reservedCast{};
 };
 
 struct RoomReply {
@@ -81,16 +86,29 @@ struct RoomReply {
     std::uint32_t shieldAck;
     ArenaMapId map;
     std::uint32_t skillRefreshMs;
+    std::uint32_t castAck;
+    std::uint32_t castCooldownMs;
+    std::uint32_t frozenMs;
+    std::uint32_t peerFrozenMs;
+    float frozenX;
+    float frozenY;
+    float frozenRotation;
+    std::uint32_t frozenFlags;
+    std::array<EquippedCast, 2> casts;
 };
 
 static_assert(std::endian::native == std::endian::little);
 static_assert(sizeof(AvatarState) == 28 && sizeof(CombatHit) == 24);
-static_assert(sizeof(RoomUpdate) == 264 && sizeof(RoomReply) == 264);
+static_assert(sizeof(RoomUpdate) == 344 && sizeof(RoomReply) == 344);
+static_assert(sizeof(EquippedCast) == 24);
+static_assert(offsetof(RoomUpdate, castRequest) == LegacyPacketSize && offsetof(RoomReply, castAck) == LegacyPacketSize);
+static_assert(offsetof(RoomReply, casts) == 296);
 static_assert(offsetof(RoomUpdate, avatar) == 36 && offsetof(RoomReply, peer) == 36);
 static_assert(offsetof(RoomUpdate, jump) == 64 && offsetof(RoomReply, health) == 64);
 static_assert(offsetof(RoomReply, score) == 88);
 static_assert(offsetof(RoomUpdate, round) == 96 && offsetof(RoomReply, round) == 96);
 static_assert(offsetof(RoomUpdate, hitAck) == 108 && offsetof(RoomReply, hits) == 112);
+static_assert(offsetof(RoomUpdate, lobbySkill) == 112);
 static_assert(offsetof(RoomUpdate, glow) == 208 && offsetof(RoomReply, glow) == 208);
 static_assert(offsetof(RoomUpdate, deathEffect) == 212 && offsetof(CombatHit, deathEffect) == 20);
 static_assert(offsetof(RoomReply, selfSkill) == 212 && offsetof(RoomReply, peerSkill) == 236);
@@ -135,6 +153,13 @@ bool reasonable(AvatarState const& peer) {
 
 bool reasonable(CombatHit const& hit) {
     return !hit.id || (std::abs(hit.x) <= 10000 && std::abs(hit.y) <= 10000 && hit.flags <= 5);
+}
+
+bool reasonable(EquippedCast const& cast) {
+    if (!cast.id) return cast.skill == LobbySkill::None;
+    return cast.skill > LobbySkill::None && cast.skill <= LobbySkill::FreezeFireball &&
+        std::abs(cast.x) <= 12000.f && std::abs(cast.y) <= 12000.f &&
+        std::abs(cast.heading) <= 3.2f && cast.ageMs <= 3000;
 }
 
 } // namespace
@@ -182,6 +207,8 @@ bool MatchClient::open(std::string_view ipv4, std::uint16_t port, RoomRole role,
     m_phase = RoomPhase::Connecting;
     m_closeReason = RoomCloseReason::None;
     m_lobby = {};
+    m_lobbyAppearance = {};
+    m_requestedLobbySkill = LobbySkill::None;
     m_map = m_loadedMap = ArenaMapId::Classic;
     m_requestedMap = ArenaMapId::None;
     m_lobbyReadyRequested = false;
@@ -193,6 +220,7 @@ bool MatchClient::open(std::string_view ipv4, std::uint16_t port, RoomRole role,
     m_hits.clear();
     m_rematchRequested = false;
     m_shieldSequence = m_pendingShield = 0;
+    m_castSequence = m_pendingCast = 0;
     m_shieldRequestExpires = m_shieldReadyAt = m_skillRefreshAt = {};
     m_lastJump = m_lastLife = 0;
     m_lastReply = Clock::now();
@@ -212,23 +240,36 @@ void MatchClient::tick(std::uint32_t readyRound, AvatarState local, std::uint32_
         return;
     }
     auto const now = Clock::now();
+    bool const hasEquippedSkills = m_arenaVersion >= EquippedSkillArenaVersion;
+    auto const packetSize = hasEquippedSkills ? sizeof(RoomUpdate) : static_cast<std::size_t>(LegacyPacketSize);
     if (m_pendingShield && (now >= m_shieldRequestExpires || readyRound != m_round.number ||
         life != m_selfFighter.life || !(local.flags & AvatarState::Visible))) {
         m_pendingShield = 0;
+    }
+    if (m_pendingCast && (now >= m_castRequestExpires || readyRound != m_round.number ||
+        life != m_selfFighter.life || !(local.flags & AvatarState::Visible) || frozen(true))) {
+        m_pendingCast = 0;
     }
     if (now >= m_nextSend || jump != m_lastJump || life != m_lastLife) {
         auto const sequence = ++m_sent;
         m_stamps[sequence % m_stamps.size()] = {sequence, now};
         bool const ready = readyRound != 0 && readyRound == m_round.number;
+        bool const inLobby = m_arenaVersion >= ReadyRoomArenaVersion &&
+            (m_phase == RoomPhase::Connecting || m_phase == RoomPhase::Waiting);
+        if (inLobby) {
+            local = {0.f, 0.f, 0.f, m_lobbyAppearance.icon, m_lobbyAppearance.primary, m_lobbyAppearance.secondary, 0u};
+        }
         RoomUpdate const update{
             Magic, sequence, m_session, m_room, m_arenaVersion, m_role, ready ? Ready : 0u, local, jump, life,
-            {}, m_round.number, m_rematchRequested ? 1u : 0u, m_lobby.epoch, m_lastHit, {},
-            ready ? glow : 0u, ready ? deathEffect : 0u, ready && environmentDeath ? 1u : 0u,
+            {}, m_round.number, m_rematchRequested ? 1u : 0u, m_lobby.epoch, m_lastHit,
+            inLobby ? m_requestedLobbySkill : LobbySkill::None, {},
+            inLobby ? m_lobbyAppearance.glow : ready ? glow : 0u,
+            ready ? deathEffect : 0u, ready && environmentDeath ? 1u : 0u,
             m_lobbyReadyRequested ? 1u : 0u,
             static_cast<std::uint32_t>(std::lround(m_rttMs)), {}, m_pendingShield, {},
-            m_loadedMap, m_requestedMap,
+            m_loadedMap, m_requestedMap, m_pendingCast,
         };
-        m_socket.send(std::as_bytes(std::span(&update, 1)));
+        m_socket.send(std::as_bytes(std::span(&update, 1)).first(packetSize));
         m_nextSend = now + 50ms;
         m_lastJump = jump;
         m_lastLife = life;
@@ -243,16 +284,27 @@ void MatchClient::tick(std::uint32_t readyRound, AvatarState local, std::uint32_
         bool const roomError = isRoomError(reply.phase);
         bool const finished = reply.phase == RoomPhase::Finished;
         bool const hasSkills = m_arenaVersion >= RandomSkillArenaVersion && reply.phase == RoomPhase::Playing;
-        if (received != sizeof(reply) || reply.magic != Magic || reply.session != m_session ||
+        bool const hasLobbySkills = m_arenaVersion >= ReadyRoomArenaVersion && reply.phase == RoomPhase::Waiting;
+        auto const maxLobbySkill = hasEquippedSkills ? 4u : 3u;
+        bool const badSkillWords = hasSkills
+            ? !reply.skillRefreshMs || reply.skillRefreshMs > SkillRefreshMs ||
+                !reasonableSkill(reply.selfSkill) || !reasonableSkill(reply.peerSkill)
+            : reply.skillRefreshMs || (hasLobbySkills
+                ? reply.selfSkill > maxLobbySkill || reply.peerSkill > maxLobbySkill
+                : reply.selfSkill || reply.peerSkill);
+        AvatarState const frozenPose{reply.frozenX, reply.frozenY, reply.frozenRotation, 1, 0, 0, reply.frozenFlags};
+        if (received != static_cast<std::ptrdiff_t>(packetSize) || reply.magic != Magic || reply.session != m_session ||
             reply.phase < RoomPhase::Waiting || (!finished && reply.phase > RoomPhase::Closed) || reply.side > SpawnSide::Right ||
             (m_room && reply.room != m_room) || !isNewer(reply.sequence, m_received) || stamp.sequence != reply.sequence ||
             reply.health > MaxHealth || reply.peerHealth > MaxHealth ||
             reply.swingMs > SwingDurationMs || reply.peerSwingMs > SwingDurationMs ||
             reply.shieldMs > ShieldDurationMs || reply.peerShieldMs > ShieldDurationMs ||
             reply.shieldCooldownMs > ShieldCooldownMs ||
-            (hasSkills ? !reply.skillRefreshMs || reply.skillRefreshMs > SkillRefreshMs ||
-                !reasonableSkill(reply.selfSkill) || !reasonableSkill(reply.peerSkill)
-                : reply.skillRefreshMs || reply.selfSkill || reply.peerSkill) ||
+            badSkillWords ||
+            (hasEquippedSkills && (reply.castCooldownMs > CastCooldownMs || reply.frozenMs > FreezeDurationMs ||
+                reply.peerFrozenMs > FreezeDurationMs || (reply.frozenMs &&
+                    (!reasonable(frozenPose) || !(frozenPose.flags & AvatarState::Visible))) ||
+                !std::ranges::all_of(reply.casts, [](EquippedCast const& cast) { return reasonable(cast); }))) ||
             reply.peerRttMs > MaxRttMs || reply.peerSilenceMs > RelayDisconnectMs ||
             reply.map > ArenaMapId::Arena67 ||
             reply.closeReason > RoomCloseReason::LocalExpired ||
@@ -282,11 +334,17 @@ void MatchClient::tick(std::uint32_t readyRound, AvatarState local, std::uint32_
         m_map = reply.map;
         if (m_requestedMap == m_map) m_requestedMap = ArenaMapId::None;
         m_lobby = {reply.lobbyEpoch, reply.lobbyPresentMask, reply.lobbyReadyMask};
+        if (hasLobbySkills) {
+            m_lobby.skills[static_cast<unsigned>(reply.side)] = static_cast<LobbySkill>(reply.selfSkill);
+            auto const peerSide = reply.side == SpawnSide::Left ? SpawnSide::Right : SpawnSide::Left;
+            m_lobby.skills[static_cast<unsigned>(peerSide)] = static_cast<LobbySkill>(reply.peerSkill);
+        }
         if (reply.round.number != m_round.number) {
             m_deadline = {};
             m_bestRtt = Clock::duration::max();
             m_rematchRequested = false;
             m_pendingShield = 0;
+            m_pendingCast = 0;
             m_nextSend = now;
             m_lastHit = 0;
             m_hits.clear();
@@ -312,6 +370,13 @@ void MatchClient::tick(std::uint32_t readyRound, AvatarState local, std::uint32_
         };
         if (reply.shieldAck == m_pendingShield || m_selfFighter.life != reply.life || !reply.health ||
             reply.phase != RoomPhase::Playing) m_pendingShield = 0;
+        if (reply.castAck == m_pendingCast || m_selfFighter.life != reply.life || !reply.health ||
+            reply.phase != RoomPhase::Playing || reply.frozenMs) m_pendingCast = 0;
+        m_castReadyAt = reply.castCooldownMs ? now + std::chrono::milliseconds(reply.castCooldownMs) : Clock::time_point{};
+        m_frozenUntil = {endTime(reply.frozenMs), endTime(reply.peerFrozenMs)};
+        m_frozenPose = frozenPose;
+        m_casts = reply.casts;
+        m_castSampleAt = now - half;
         // Be conservative about readiness. A click sent during the relay's cooldown is discarded.
         m_shieldReadyAt = reply.shieldCooldownMs ? now + std::chrono::milliseconds(reply.shieldCooldownMs)
                                                 : Clock::time_point{};
@@ -319,8 +384,10 @@ void MatchClient::tick(std::uint32_t readyRound, AvatarState local, std::uint32_
         auto const decodeSkill = [endTime](std::uint32_t word) {
             return SkillState{skillKind(word), endTime(skillMs(word))};
         };
-        m_selfFighter = {reply.health, reply.life, endTime(reply.swingMs), endTime(reply.shieldMs), decodeSkill(reply.selfSkill)};
-        m_peerFighter = {reply.peerHealth, reply.peerLife, endTime(reply.peerSwingMs), endTime(reply.peerShieldMs), decodeSkill(reply.peerSkill)};
+        m_selfFighter = {reply.health, reply.life, endTime(reply.swingMs), endTime(reply.shieldMs),
+            hasSkills ? decodeSkill(reply.selfSkill) : SkillState{}};
+        m_peerFighter = {reply.peerHealth, reply.peerLife, endTime(reply.peerSwingMs), endTime(reply.peerShieldMs),
+            hasSkills ? decodeSkill(reply.peerSkill) : SkillState{}};
         if (m_phase == RoomPhase::Countdown) {
             if (reply.countdownMs <= 3000 && rtt <= m_bestRtt) {
                 m_bestRtt = rtt;
@@ -339,12 +406,35 @@ void MatchClient::tick(std::uint32_t readyRound, AvatarState local, std::uint32_
 
 void MatchClient::requestShield() {
     auto const now = Clock::now();
-    if (m_phase != RoomPhase::Playing || !m_selfFighter.health || m_pendingShield ||
+    if (m_phase != RoomPhase::Playing || !m_selfFighter.health || m_pendingShield || frozen(true) ||
         now < m_shieldReadyAt || now - m_lastReply >= ShieldInputLifetime) return;
     if (++m_shieldSequence == 0) ++m_shieldSequence;
     m_pendingShield = m_shieldSequence;
     m_shieldRequestExpires = now + ShieldInputLifetime;
     m_nextSend = {};
+}
+
+void MatchClient::requestCast() {
+    auto const now = Clock::now();
+    if (m_phase != RoomPhase::Playing || equippedSkill() == LobbySkill::None ||
+        !m_selfFighter.health || m_pendingCast || frozen(true) ||
+        now < m_castReadyAt || now - m_lastReply >= CastInputLifetime) return;
+    if (++m_castSequence == 0) ++m_castSequence;
+    m_pendingCast = m_castSequence;
+    m_castRequestExpires = now + CastInputLifetime;
+    m_nextSend = {};
+}
+
+float MatchClient::castCooldownSeconds() const {
+    return std::max(0.f, std::chrono::duration<float>(m_castReadyAt - Clock::now()).count());
+}
+
+bool MatchClient::frozen(bool local) const {
+    return m_phase == RoomPhase::Playing && Clock::now() < m_frozenUntil[local ? 0 : 1];
+}
+
+float MatchClient::castAge(bool local) const {
+    return cast(local).ageMs * 0.001f + std::chrono::duration<float>(Clock::now() - m_castSampleAt).count();
 }
 
 float MatchClient::shieldCooldownProgress() const {
@@ -357,8 +447,21 @@ float MatchClient::skillRefreshSeconds() const {
 }
 
 void MatchClient::setLobbyReady(bool ready) {
-    if (m_phase == RoomPhase::Waiting && (!ready || (hasLoadedMap() && !mapChangePending()))) {
+    if (m_phase == RoomPhase::Waiting &&
+        (!ready || (hasLoadedMap() && !mapChangePending() && !lobbySkillPending()))) {
         m_lobbyReadyRequested = ready;
+        m_nextSend = {};
+    }
+}
+
+bool MatchClient::canSelectLobbySkill() const {
+    return m_phase == RoomPhase::Waiting && !m_lobbyReadyRequested && !m_lobby.ready(m_side) &&
+        !mapChangePending() && !lobbySkillPending();
+}
+
+void MatchClient::selectLobbySkill(LobbySkill skill) {
+    if (canSelectLobbySkill() && skill <= LobbySkill::FreezeFireball) {
+        m_requestedLobbySkill = skill;
         m_nextSend = {};
     }
 }
@@ -384,7 +487,8 @@ void MatchClient::requestRematch() {
 void MatchClient::sendDeparture(bool timedOut) {
     RoomUpdate const update{Magic, ++m_sent, m_session, m_room, m_arenaVersion, m_role,
         timedOut ? ConnectionLost : Leave, {}};
-    m_socket.send(std::as_bytes(std::span(&update, 1)));
+    auto const bytes = std::as_bytes(std::span(&update, 1));
+    m_socket.send(m_arenaVersion >= EquippedSkillArenaVersion ? bytes : bytes.first(LegacyPacketSize));
 }
 
 void MatchClient::close() {
@@ -399,6 +503,9 @@ void MatchClient::closeSocket() {
     m_socket.close();
     m_skillRefreshAt = {};
     m_selfFighter.skill = m_peerFighter.skill = {};
+    m_casts = {};
+    m_frozenUntil = {};
+    m_castReadyAt = {};
     if (m_ownsRelay) {
         stopEmbeddedRelay();
         m_ownsRelay = false;

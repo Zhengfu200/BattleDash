@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { bundledArenaSpawns, createArenaRoom } from './arena-room.mjs';
-import { acceptCombatInput, advanceCombat, arenaSkill, createCombat, grantSkills, shieldCooldownRemaining, shieldRemaining } from './arena-combat.mjs';
+import { acceptCombatInput, advanceCombat, arenaSkill, createCombat, equippedSkill, grantSkills,
+    shieldCooldownRemaining, shieldRemaining } from './arena-combat.mjs';
 
 const magic = 0x32304442;
 const host = { session: 1n, port: 20001, role: 1 };
@@ -23,9 +24,10 @@ function fixture(options) {
         appearance = false, icon = 1, primary = 0xffffff, secondary = 0xffffff, glow = 0,
         deathEffects = false, deathEffect = 1, lobby = false, lobbyEpoch = 0, lobbyReady = 0, network = false, rtt = 0,
         shield = false, shieldRequest = 0, map = false, loadedMap = 0xffffffff, selection = 0xffffffff, environmentDeath = 0,
-        avatarFlags = 1,
+        avatarFlags = 1, lobbySkill = 0, castRequest = 0,
     } = {}) => {
-        const packet = Buffer.alloc(map ? 264 : shield ? 256 : network ? 240 : lobby ? 224 : deathEffects ? 216 : appearance ? 200 : effects ? 192 : rounds ? 112 : point ? 96 : combat ? 88 : 64);
+        const packet = Buffer.alloc(map ? version >= 25 ? 344 : 264 :
+            shield ? 256 : network ? 240 : lobby ? 224 : deathEffects ? 216 : appearance ? 200 : effects ? 192 : rounds ? 112 : point ? 96 : combat ? 88 : 64);
         packet.writeUInt32LE(magic, 0);
         packet.writeUInt32LE(seq, 4);
         packet.writeBigUInt64LE(player.session, 8);
@@ -57,10 +59,12 @@ function fixture(options) {
         if (network) packet.writeUInt32LE(rtt, 224);
         if (shield) packet.writeUInt32LE(shieldRequest, 240);
         if (map) {
+            packet.writeUInt32LE(lobbySkill, 112);
             packet.writeUInt32LE(environmentDeath, 216);
             packet.writeUInt32LE(loadedMap, 256);
             packet.writeUInt32LE(selection, 260);
         }
+        if (packet.length === 344) packet.writeUInt32LE(castRequest, 264);
         reply = undefined;
         assert.equal(arena.handle(packet, { address: '127.0.0.1', port: player.port }, now), true);
         if (!reply) return undefined;
@@ -100,7 +104,9 @@ function fixture(options) {
         if (shield) result.shield = {
             self: reply.readUInt32LE(240), peer: reply.readUInt32LE(244), cooldown: reply.readUInt32LE(248), ack: reply.readUInt32LE(252),
         };
-        if (map && version >= 21) {
+        if (map && version >= 24 && result.phase === 1) {
+            result.lobbySkills = { self: reply.readUInt32LE(212), peer: reply.readUInt32LE(236) };
+        } else if (map && version >= 21) {
             const decode = offset => {
                 const word = reply.readUInt32LE(offset);
                 return version >= 22 ? [word & 15, word >>> 4] : [word & 7, word >>> 3];
@@ -108,6 +114,18 @@ function fixture(options) {
             result.skills = { self: decode(212), peer: decode(236), refresh: reply.readUInt32LE(260) };
         }
         if (map) result.map = reply.readUInt32LE(256);
+        if (reply.length === 344) {
+            const cast = offset => ({
+                id: reply.readUInt32LE(offset), kind: reply.readUInt32LE(offset + 4),
+                x: reply.readFloatLE(offset + 8), y: reply.readFloatLE(offset + 12), age: reply.readUInt32LE(offset + 20),
+            });
+            result.equipped = {
+                ack: reply.readUInt32LE(264), cooldown: reply.readUInt32LE(268),
+                frozen: reply.readUInt32LE(272), peerFrozen: reply.readUInt32LE(276),
+                freezePose: [reply.readFloatLE(280), reply.readFloatLE(284), reply.readFloatLE(288), reply.readUInt32LE(292)],
+                self: cast(296), peer: cast(320),
+            };
+        }
         return result;
     };
     send.query = now => {
@@ -256,7 +274,7 @@ test('both arena replies carry one shared block event while only the owner recei
     assert.deepEqual(acked.hits, []);
 });
 
-function startNetworkMatch(rules = networkRules, mapId = 0, options) {
+function startNetworkMatch(rules = networkRules, mapId = 0, options = {}) {
     const send = fixture(options);
     const { room } = send(host, 1, 0, rules);
     const fields = { ...rules, room, lobbyEpoch: 1, loadedMap: mapId };
@@ -266,8 +284,11 @@ function startNetworkMatch(rules = networkRules, mapId = 0, options) {
         send(host, ++seq[0], 15, { ...fields, selection: mapId });
         fields.lobbyEpoch = 2;
     }
-    send(host, ++seq[0], 20, { ...fields, lobbyReady: 1 });
-    send(guest, ++seq[1], 30, { ...fields, lobbyReady: 1 });
+    const [hostSkill, guestSkill] = options.loadouts ?? [0, 0];
+    if (hostSkill) send(host, ++seq[0], 16, { ...fields, lobbySkill: hostSkill });
+    if (guestSkill) send(guest, ++seq[1], 17, { ...fields, lobbySkill: guestSkill });
+    send(host, ++seq[0], 20, { ...fields, lobbySkill: hostSkill, lobbyReady: 1 });
+    send(guest, ++seq[1], 30, { ...fields, lobbySkill: guestSkill, lobbyReady: 1 });
     send(host, ++seq[0], 40, { ...fields, flags: 1, rtt: 19 });
     send(guest, ++seq[1], 50, { ...fields, flags: 1, rtt: 84 });
     return (player, now, update = {}) => send(player, ++seq[player.role - 1], now, { ...fields, flags: 1, ...update });
@@ -275,6 +296,231 @@ function startNetworkMatch(rules = networkRules, mapId = 0, options) {
 
 const arenaWithSpike = { ...shieldRules, version: 11 };
 const currentArena = { ...shieldRules, version: 23, map: true };
+const readyRoom = { ...currentArena, version: 24, appearance: true, loadedMap: 0 };
+const equippedRoom = { ...readyRoom, version: 25 };
+
+test('fireball sweeps the eight rays for five tiles and the volley can only hit once', () => {
+    for (const [x, y, expectedHp] of [[250, 400, 3], [185, 485, 3], [272, 400, 4], [220, 465, 4], [100, 400, 3]]) {
+        const send = startNetworkMatch(equippedRoom, 0, { loadouts: [equippedSkill.fireball, 0] });
+        const launch = { x: 100, y: 400, castRequest: 1 };
+        send(guest, 3050, { x, y });
+        const started = send(host, 3051, launch);
+        assert.equal(started.equipped.self.kind, equippedSkill.fireball);
+        assert.equal(started.equipped.cooldown, 5000);
+        for (let now = 3100; now <= 3500; now += 50) send(guest, now, { x, y });
+        const end = send(host, 3510, launch);
+        assert.equal(end.peerHp, expectedHp, `target at ${x},${y}`);
+        assert.equal(end.equipped.self.id, 0);
+        assert.equal(end.hits.length, 4 - expectedHp);
+    }
+});
+
+test('laser hits at long range along a cardinal ray only and a cooldown cannot be queued', () => {
+    for (const [x, y, expectedHp] of [[6000, 400, 3], [100, 8000, 3], [6000, 4050, 4]]) {
+        const send = startNetworkMatch(equippedRoom, 0, { loadouts: [equippedSkill.laser, 0] });
+        const pose = { x: 100, y: 400 };
+        send(host, 3030, { ...pose, castRequest: 1 });
+        send(guest, 3050, { x, y });
+        assert.equal(send(host, 3051, { ...pose, castRequest: 1 }).equipped.self.id, 0);
+        const hit = send(host, 3060, { ...pose, castRequest: 2 });
+        assert.equal(hit.peerHp, expectedHp);
+        assert.equal(hit.equipped.self.kind, equippedSkill.laser);
+        const opponent = send(guest, 3130, { x, y });
+        assert.equal(opponent.equipped.cooldown, 0);
+        assert.equal(opponent.equipped.peer.id, 2);
+        assert.equal(send(host, 3140, { ...pose, castRequest: 3 }).equipped.ack, 3);
+        send(guest, 7700, { x, y });
+        assert.equal(send(host, 8060, { ...pose, castRequest: 3 }).equipped.self.id, 0);
+        send(guest, 8061, { x, y });
+        assert.equal(send(host, 8062, { ...pose, castRequest: 4 }).equipped.self.id, 4);
+        assert.equal(send(host, 8063, { ...pose, castRequest: 3 }).equipped.ack, 4);
+    }
+});
+
+test('homing spike follows a turning target, deals two hearts and expires after three seconds', () => {
+    for (const reachable of [true, false]) {
+        const send = startNetworkMatch(equippedRoom, 0, { loadouts: [equippedSkill.homingSpike, 0] });
+        const x = reachable ? 380 : 3000;
+        send(guest, 3050, { x, y: 400 });
+        const started = send(host, 3051, { x: 100, y: 400, castRequest: 1 });
+        assert.equal(started.equipped.self.kind, equippedSkill.homingSpike);
+        const moving = send(guest, 3300, { x, y: 520 });
+        assert.ok(moving.equipped.peer.x > 100);
+        assert.ok(moving.equipped.peer.y > 400);
+        for (let now = 3350; now <= 6050; now += 50) send(guest, now, { x, y: 520 });
+        const end = send(host, 6051, { x: 100, y: 400 });
+        assert.equal(end.peerHp, reachable ? 2 : 4);
+        assert.equal(end.equipped.self.id, 0);
+    }
+});
+
+test('freeze anchors the victim for three seconds and discards actions while frozen', () => {
+    const send = startNetworkMatch(equippedRoom, 0, { loadouts: [equippedSkill.freezeFireball, equippedSkill.laser] });
+    send(guest, 3050, { x: 150, y: 400, avatarFlags: 3 });
+    send(host, 3051, { x: 100, y: 400, castRequest: 1 });
+    const frozen = send(guest, 3140, { x: 150, y: 400, avatarFlags: 3 });
+    assert.equal(frozen.hp, 4);
+    assert.ok(frozen.equipped.frozen > 2900);
+    assert.deepEqual(frozen.equipped.freezePose, [150, 400, 0, 3]);
+    const until = 3140 + frozen.equipped.frozen;
+    const actions = { x: 210, y: 610, jump: 1, shieldRequest: 1, castRequest: 1 };
+    const rejected = send(guest, 3150, actions);
+    assert.equal(rejected.shield.self, 0);
+    assert.equal(rejected.swing, 0);
+    assert.equal(rejected.equipped.cooldown, 0);
+    const observer = send(host, 3170, { x: 100, y: 400 });
+    assert.equal(observer.peerX, 150);
+    assert.equal(observer.peerY, 400);
+    assert.equal(observer.peerInverted, true);
+    assert.ok(observer.equipped.peerFrozen > 0);
+    assert.ok(send(guest, until - 1, actions).equipped.frozen <= 1);
+    const thawed = send(guest, until, actions);
+    assert.equal(thawed.equipped.frozen, 0);
+    assert.equal(thawed.equipped.cooldown, 0);
+    const ready = send(guest, until + 1, { ...actions, castRequest: 2, shieldRequest: 2 });
+    assert.equal(ready.equipped.cooldown, 5000);
+    assert.equal(ready.shield.self, 450);
+});
+
+test('manual and random invincible shields block equipped skills and prevent freezing', () => {
+    for (const invincible of [false, true]) {
+        const send = startNetworkMatch(equippedRoom, 0, {
+            loadouts: [equippedSkill.freezeFireball, 0], drawSkill: () => arenaSkill.invincibleShield,
+        });
+        if (invincible) {
+            for (let now = 3050; now <= 23050; now += 1000) {
+                send(host, now, { x: 100, y: 400 });
+                send(guest, now, { x: 150, y: 400 });
+            }
+        }
+        const at = invincible ? 23100 : 3050;
+        send(guest, at, { x: 150, y: 400, shieldRequest: 1 });
+        send(host, at + 1, { x: 100, y: 400, castRequest: 1 });
+        const blocked = send(guest, at + 100, { x: 150, y: 400 });
+        assert.equal(blocked.equipped.frozen, 0);
+        assert.equal(blocked.hp, 4);
+        assert.equal(blocked.hits.length, 1);
+        assert.equal(blocked.hits[0].flags, 5);
+        assert.equal(blocked.shield.self, invincible ? 350 : 0);
+    }
+});
+
+test('teleporting past a projectile does not cross its damage path', () => {
+    const send = startNetworkMatch(equippedRoom, 0, { loadouts: [equippedSkill.fireball, 0] });
+    send(guest, 3050, { x: 160, y: 290 });
+    send(host, 3051, { x: 100, y: 400, castRequest: 1 });
+    const teleported = send(guest, 3190, { x: 160, y: 510 });
+    assert.equal(teleported.hp, 4);
+    assert.deepEqual(teleported.hits, []);
+});
+
+test('death clears freeze, preserves cooldown and the rematch reloads the equipped skill', () => {
+    const send = startNetworkMatch(equippedRoom, 1, { loadouts: [equippedSkill.freezeFireball, equippedSkill.laser] });
+    send(guest, 3050, { x: 500, y: 400, castRequest: 1 });
+    send(host, 3051, { x: 450, y: 420, castRequest: 1 });
+    const frozen = send(guest, 3150, { x: 500, y: 400 });
+    assert.ok(frozen.equipped.frozen > 0);
+    assert.ok(frozen.equipped.cooldown > 0);
+    for (let life = 0; life < 10; ++life) {
+        const now = 3200 + life * 750;
+        const dead = send(guest, now, { x: 1200, y: 315, life, environmentDeath: 1 });
+        assert.deepEqual(dead.score, [life + 1, 0]);
+        assert.equal(dead.equipped.frozen, 0);
+        if (life === 0) {
+            assert.equal(dead.equipped.cooldown, 4850);
+            assert.equal(send(guest, now + 1, { x: 1200, y: 315, life, castRequest: 2 }).equipped.ack, 2);
+        }
+        send(host, now + 651, { x: 400, y: 400 });
+    }
+    send(host, 10700, { rematch: 1 });
+    assert.equal(send(guest, 10710, { rematch: 1 }).round, 2);
+    send(host, 10720, { round: 2, x: 270, y: 315 });
+    send(guest, 10730, { round: 2, x: 1200, y: 315 });
+    send(host, 13730, { round: 2, x: 270, y: 315 });
+    const ready = send(guest, 13731, { round: 2, x: 1200, y: 315 });
+    assert.equal(ready.equipped.cooldown, 0);
+    const cast = send(guest, 13732, { round: 2, x: 1200, y: 315, castRequest: 3 });
+    assert.equal(cast.equipped.self.kind, equippedSkill.laser);
+    assert.equal(cast.peerHp, 3);
+});
+
+test('the ready room exchanges both Cube appearances and confirmed skill previews by seat', () => {
+    const send = fixture();
+    const hostCube = { icon: 126, primary: 0x22ffbb, secondary: 0xff4411, glow: 0x01ffffff };
+    const guestCube = { icon: 99, primary: 0xff9944, secondary: 0x0022ff, glow: 0 };
+    const opened = send(host, 1, 0, { ...readyRoom, ...hostCube });
+    const rules = { ...readyRoom, room: opened.room, lobbyEpoch: opened.lobby.epoch };
+    assert.deepEqual(opened.lobbySkills, { self: 0, peer: 0 });
+    assert.equal(opened.lobby.present, 1);
+    assert.equal(send(guest, 1, 5, { ...rules, version: 23 }).phase, 7);
+    const joined = send(guest, 2, 10, { ...rules, ...guestCube, lobbySkill: 2 });
+    assert.deepEqual(joined.appearance, hostCube);
+    assert.deepEqual(joined.lobbySkills, { self: 2, peer: 0 });
+    const hostView = send(host, 2, 20, { ...rules, ...hostCube, lobbySkill: 1 });
+    assert.deepEqual(hostView.appearance, guestCube);
+    assert.deepEqual(hostView.lobbySkills, { self: 1, peer: 2 });
+    const guestView = send(guest, 3, 30, { ...rules, ...guestCube, lobbySkill: 2 });
+    assert.deepEqual(guestView.lobbySkills, { self: 2, peer: 1 });
+});
+
+test('the ready room locks confirmed choices and ignores invalid, unconfirmed and reordered requests', () => {
+    const send = fixture();
+    const { room } = send(host, 1, 0, readyRoom);
+    const rules = { ...readyRoom, room, lobbyEpoch: 1 };
+    send(guest, 1, 10, rules);
+    assert.equal(send(host, 2, 20, { ...rules, lobbySkill: 1, lobbyReady: 1 }).lobby.ready, 0);
+    assert.equal(send(host, 3, 30, { ...rules, lobbySkill: 1 }).lobbySkills.self, 1);
+    assert.equal(send(host, 4, 40, { ...rules, lobbySkill: 1, lobbyReady: 1 }).lobby.ready, 1);
+    const locked = send(host, 5, 50, { ...rules, lobbySkill: 3, lobbyReady: 1 });
+    assert.equal(locked.lobbySkills.self, 1);
+    assert.equal(locked.lobby.ready, 1);
+    const invalid = send(host, 6, 60, { ...rules, lobbySkill: 4 });
+    assert.equal(invalid.lobbySkills.self, 1);
+    assert.equal(invalid.lobby.ready, 1);
+    const cancelled = send(host, 7, 70, { ...rules, lobbySkill: 3 });
+    assert.equal(cancelled.lobby.ready, 0);
+    assert.equal(cancelled.lobbySkills.self, 1);
+    assert.equal(send(host, 8, 80, { ...rules, lobbySkill: 3 }).lobbySkills.self, 3);
+    assert.equal(send(host, 7, 90, { ...rules, lobbySkill: 1, lobbyReady: 1 }), undefined);
+    assert.deepEqual(send(guest, 2, 100, rules).lobbySkills, { self: 0, peer: 3 });
+});
+
+test('changing the arena preserves previews while departures and expiry reset the guest seat', () => {
+    const send = fixture();
+    const { room } = send(host, 1, 0, readyRoom);
+    const initial = { ...readyRoom, room, lobbyEpoch: 1 };
+    send(guest, 1, 10, { ...initial, lobbySkill: 2, icon: 35 });
+    send(host, 2, 20, { ...initial, lobbySkill: 1 });
+    send(host, 3, 30, { ...initial, lobbySkill: 1, lobbyReady: 1 });
+    const changed = send(host, 4, 40, { ...initial, selection: 2 });
+    assert.deepEqual(changed.lobbySkills, { self: 1, peer: 2 });
+    assert.deepEqual(changed.lobby, { epoch: 2, present: 3, ready: 0 });
+    assert.equal(changed.map, 2);
+    const oldMap = send(guest, 2, 50, { ...initial, lobbySkill: 3, lobbyReady: 1 });
+    assert.equal(oldMap.lobby.ready, 0);
+    assert.equal(oldMap.lobbySkills.self, 2);
+    const selected = { ...initial, lobbyEpoch: 2, loadedMap: 2 };
+    assert.equal(send(host, 5, 60, { ...selected, lobbySkill: 1, loadedMap: 0, lobbyReady: 1 }).lobby.ready, 0);
+    assert.equal(send(host, 6, 70, { ...selected, lobbySkill: 1, lobbyReady: 1 }).lobby.ready, 1);
+    send(guest, 3, 80, { ...selected, flags: 2 });
+    const left = send(host, 7, 90, { ...selected, lobbySkill: 1 });
+    assert.deepEqual(left.lobby, { epoch: 3, present: 1, ready: 0 });
+    assert.deepEqual(left.lobbySkills, { self: 1, peer: 0 });
+    assert.equal(left.appearance.icon, 1);
+    const replacement = { ...guest, session: 12n };
+    const replacementRules = { ...selected, lobbyEpoch: 3 };
+    const joined = send(replacement, 1, 100, replacementRules);
+    assert.deepEqual(joined.lobbySkills, { self: 0, peer: 1 });
+    send(host, 8, 6000, { ...replacementRules, lobbySkill: 1, lobbyReady: 1 });
+    const expired = send(host, 9, 6600, { ...replacementRules, lobbySkill: 1 });
+    assert.deepEqual(expired.lobby, { epoch: 4, present: 1, ready: 0 });
+    assert.deepEqual(expired.lobbySkills, { self: 1, peer: 0 });
+    send(guest, 4, 6700, { ...replacementRules, lobbyEpoch: 4, lobbySkill: 2 });
+    send(host, 10, 6710, { ...replacementRules, lobbyEpoch: 4, lobbySkill: 1, lobbyReady: 1 });
+    const loading = send(guest, 5, 6720, { ...replacementRules, lobbyEpoch: 4, lobbySkill: 2, lobbyReady: 1 });
+    assert.equal(loading.phase, 2);
+    assert.deepEqual(loading.skills, { self: [0, 0], peer: [0, 0], refresh: 0 });
+});
 const [[grandLeftX, grandLeftY], [grandRightX, grandRightY]] = bundledArenaSpawns[1];
 
 test('Arena 67 loads for both seats and clears inverted gravity in relayed respawn poses', () => {

@@ -20,12 +20,20 @@ ccColor3B unpackColor(std::uint32_t color) {
 }
 
 CubeAppearance readLocalAppearance(PlayerObject const& player) {
+    auto appearance = readLobbyAppearance();
+    appearance.primary = packColor(player.m_playerColor1);
+    appearance.secondary = packColor(player.m_playerColor2);
+    return appearance;
+}
+
+CubeAppearance readLobbyAppearance() {
     auto* manager = GameManager::sharedState();
     auto const glow = manager->getPlayerGlow()
         ? CubeAppearance::GlowEnabled | packColor(manager->colorForIdx(manager->getPlayerGlowColor()))
         : 0u;
-    return {static_cast<std::uint32_t>(manager->getPlayerFrame()),
-        packColor(player.m_playerColor1), packColor(player.m_playerColor2), glow};
+    return {static_cast<std::uint32_t>(stockCubeIcon(manager->getPlayerFrame())),
+        packColor(manager->colorForIdx(manager->getPlayerColor())),
+        packColor(manager->colorForIdx(manager->getPlayerColor2())), glow};
 }
 
 int stockCubeIcon(std::uint32_t icon) {

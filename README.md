@@ -2,7 +2,7 @@
 
 适用于 Windows x64、Geometry Dash **2.2091** 和 Geode **6.1.0**。
 
-[下载 BattleDash v0.25.1](https://github.com/Zhengfu200/BattleDash/releases/download/v0.25.1/battledash.multiplayer.geode)
+[下载 BattleDash v0.27.1](https://github.com/Zhengfu200/BattleDash/releases/download/v0.27.1/battledash.multiplayer.geode)
 
 开发进度与验收记录见 [项目交接日志](docs/PROJECT-LOG.md)。
 
@@ -42,6 +42,21 @@
 内置竞技场的中央地面有尖刺，两侧有黄色跳跃 Orb 和通向对侧高台的传送门。联机时碰到尖刺会扣一格血，双方都会看到受击特效。传送门进入即触发，出口用对应颜色标记。
 
 房主可在准备页的 **Change Map** 中选择 **BattleDash Arena**、**BD Grand Arena** 或 **BD Arena 67**。双方从各自的模组资源加载同一张图。BD Arena 67 有青橙双方重生点，保留原地图的 Orb、Pad 和重力 Portal。选图步骤见 [内置地图联机](docs/LAN-SETUP.md#内置地图联机)。
+
+准备页在交叉双剑图标两侧显示房主和客机的 Cube。双方各自选择主动技能，并点击自己席位的勾选图标切换准备状态。主动技能对局请使用 v0.27.1。
+
+### 主动技能
+
+开局后按 **E** 释放准备页装备的技能。四种技能均可穿过地形，每次施放最多命中一次。两端都能看到攻击特效，各自只看到自己的技能图标和 5 秒冷却。地图的 1 格为 30 游戏单位。
+
+| 技能 | 效果 |
+| --- | --- |
+| Fireball 火球 | 八向各一枚，飞行 5 格，命中扣 1 颗心。 |
+| Laser 激光 | 四向瞬发，无限射程，命中扣 1 颗心。 |
+| Homing Spike 追踪尖刺 | 自动追踪对手，最长 3 秒，命中扣 2 颗心。 |
+| Freeze Fireball 冰冻火球 | 四向各一枚，飞行 5 格。命中后原地冻结 3 秒，伤害为 0。 |
+
+冻结期间无法操作。随机无敌盾优先格挡，右键盾可挡一次，格挡同时阻止伤害与冻结。死亡后冷却继续，重赛保留装备并重置冷却。
 
 ## 现有联机原型
 
