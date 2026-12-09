@@ -5,6 +5,7 @@
 [下载 BattleDash v0.28.2](https://github.com/Zhengfu200/BattleDash/releases/download/v0.28.2/battledash.multiplayer.geode)
 
 开发进度与验收记录见 [项目交接日志](docs/PROJECT-LOG.md)。
+从代码修改到本地双开交接的步骤见 [开发工作流](docs/DEVELOPMENT-WORKFLOW.md)。
 
 ## 竞技场局域网对战
 

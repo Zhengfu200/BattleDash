@@ -398,3 +398,9 @@ BattleDash `v0.15.0` 面向 Windows x64、Geometry Dash `2.2091` 和 Geode `6.1.
 - 将协议 28、BD Arena 91、五款宝剑皮肤和四向持续激光更新推送到 `Zhengfu200/BattleDash` 的 `main`。代码发布提交为 `d0e6592`，注释标签为 `v0.28.2`。
 - GitHub Release 已发布：[BattleDash v0.28.2](https://github.com/Zhengfu200/BattleDash/releases/tag/v0.28.2)。附件 `battledash.multiplayer.geode` 大小 35,870,776 字节，GitHub Release API 的 SHA-256 为 `9197ef0382f323060ea16f73b0a33a0862d49cbe0f5956a64d5de801ef4452fd`，与本机构建包一致。Release 最新版本指向 v0.28.2。
 - 发布前五套 Node.js 回归共 72 项通过，构建包清单包含 v0.28.2 和 `BD-Arena-91.transfer.json`。README 与联机说明均已更新到 v0.28.2。Arena 91 的游戏内机关和完整对局仍待用户实机验收。
+
+## 2026-12-09｜开发工作流与双开交接
+
+- 新增 `docs/DEVELOPMENT-WORKFLOW.md` 并从 `AGENTS.md`、`README.md` 引用。流程沿用项目的回归、Windows Release 构建、包校验和本机隔离双开步骤，游戏内验收由开发者操作并确认。`.github/workflows/ci.yml` 在推送和 Pull Request 时运行同一套 Node.js 回归。
+- 本地 Node.js 24.18.0 回归 72 项通过，`git diff --check` 通过。Windows Release 构建成功，核对包内清单、DLL、13 份资源及中继脚本，构建包和两端安装包的 SHA-256 均为 `53ab1c2d1004e2dba905479b0435dc1fc3b33b8b75f19973e80eb0190cfb03ad`。
+- 先后启动隔离房主和客机，启动日志 `Geode 2026-12-09 23.39.08.log` 和 `Geode 2026-12-09 23.39.10.log` 确认两端加载 v0.28.2。两个窗口留给开发者，建房、加入、选图、准备、开局及游戏内功能仍待开发者操作验收。
