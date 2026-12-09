@@ -14,7 +14,7 @@ constexpr std::uint32_t QueryMagic = 0x51524442; // BDRQ.
 constexpr std::uint32_t StatusMagic = 0x53524442; // BDRS.
 constexpr auto ProbeInterval = 1s;
 constexpr auto ReplyLifetime = 3500ms;
-constexpr auto SearchTime = 2s;
+constexpr auto SearchTime = 10s;
 constexpr std::size_t MaxEndpoints = 128;
 
 struct RoomQuery {

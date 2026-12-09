@@ -2,7 +2,7 @@
 
 适用于 Windows x64、Geometry Dash **2.2091** 和 Geode **6.1.0**。
 
-[下载 BattleDash v0.27.1](https://github.com/Zhengfu200/BattleDash/releases/download/v0.27.1/battledash.multiplayer.geode)
+[下载 BattleDash v0.28.2](https://github.com/Zhengfu200/BattleDash/releases/download/v0.28.2/battledash.multiplayer.geode)
 
 开发进度与验收记录见 [项目交接日志](docs/PROJECT-LOG.md)。
 
@@ -41,9 +41,9 @@
 
 内置竞技场的中央地面有尖刺，两侧有黄色跳跃 Orb 和通向对侧高台的传送门。联机时碰到尖刺会扣一格血，双方都会看到受击特效。传送门进入即触发，出口用对应颜色标记。
 
-房主可在准备页的 **Change Map** 中选择 **BattleDash Arena**、**BD Grand Arena** 或 **BD Arena 67**。双方从各自的模组资源加载同一张图。BD Arena 67 有青橙双方重生点，保留原地图的 Orb、Pad 和重力 Portal。选图步骤见 [内置地图联机](docs/LAN-SETUP.md#内置地图联机)。
+房主可在准备页的 **Change Map** 中选择 **BattleDash Arena**、**BD Grand Arena**、**BD Arena 67** 或 **BD Arena 91**。双方从各自的模组资源加载同一张图。BD Arena 67 和 BD Arena 91 有青橙双方重生点，并保留地图中的原版 Orb、Pad 和其他机关。选图步骤见 [内置地图联机](docs/LAN-SETUP.md#内置地图联机)。
 
-准备页在交叉双剑图标两侧显示房主和客机的 Cube。双方各自选择主动技能，并点击自己席位的勾选图标切换准备状态。主动技能对局请使用 v0.27.1。
+准备页在左右两侧显示相向持剑的房主和客机。用 **Sword Skin** 的左右箭头循环切换 **Default**、**Diamond**、**Ember**、**Moonsteel**、**Solar** 和 **Void**。两端同步显示各自装备的剑，游戏会记住上一次确认的选择。v0.28.2 使用协议 28，联机双方需要安装相同版本。
 
 ### 主动技能
 
@@ -52,7 +52,7 @@
 | 技能 | 效果 |
 | --- | --- |
 | Fireball 火球 | 八向各一枚，飞行 5 格，命中扣 1 颗心。 |
-| Laser 激光 | 四向瞬发，无限射程，命中扣 1 颗心。 |
+| Laser 激光 | 从施放位置向上下左右生成四道固定光束，最长保留 3 秒。对手触碰任意一道扣 1 颗心，命中或被格挡后四道同时消失。 |
 | Homing Spike 追踪尖刺 | 自动追踪对手，最长 3 秒，命中扣 2 颗心。 |
 | Freeze Fireball 冰冻火球 | 四向各一枚，飞行 5 格。命中后原地冻结 3 秒，伤害为 0。 |
 

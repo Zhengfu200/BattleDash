@@ -24,9 +24,9 @@ function fixture(options) {
         appearance = false, icon = 1, primary = 0xffffff, secondary = 0xffffff, glow = 0,
         deathEffects = false, deathEffect = 1, lobby = false, lobbyEpoch = 0, lobbyReady = 0, network = false, rtt = 0,
         shield = false, shieldRequest = 0, map = false, loadedMap = 0xffffffff, selection = 0xffffffff, environmentDeath = 0,
-        avatarFlags = 1, lobbySkill = 0, castRequest = 0,
+        avatarFlags = 1, rotation = 0, lobbySkill = 0, castRequest = 0, swordSkin = 0,
     } = {}) => {
-        const packet = Buffer.alloc(map ? version >= 25 ? 344 : 264 :
+        const packet = Buffer.alloc(map ? version >= 26 ? 352 : version >= 25 ? 344 : 264 :
             shield ? 256 : network ? 240 : lobby ? 224 : deathEffects ? 216 : appearance ? 200 : effects ? 192 : rounds ? 112 : point ? 96 : combat ? 88 : 64);
         packet.writeUInt32LE(magic, 0);
         packet.writeUInt32LE(seq, 4);
@@ -37,6 +37,7 @@ function fixture(options) {
         packet.writeUInt32LE(flags, 32);
         packet.writeFloatLE(x, 36);
         packet.writeFloatLE(y, 40);
+        packet.writeFloatLE(rotation, 44);
         packet.writeUInt32LE(icon, 48);
         packet.writeUInt32LE(primary, 52);
         packet.writeUInt32LE(secondary, 56);
@@ -64,7 +65,8 @@ function fixture(options) {
             packet.writeUInt32LE(loadedMap, 256);
             packet.writeUInt32LE(selection, 260);
         }
-        if (packet.length === 344) packet.writeUInt32LE(castRequest, 264);
+        if (packet.length >= 344) packet.writeUInt32LE(castRequest, 264);
+        if (packet.length === 352) packet.writeUInt32LE(swordSkin, 344);
         reply = undefined;
         assert.equal(arena.handle(packet, { address: '127.0.0.1', port: player.port }, now), true);
         if (!reply) return undefined;
@@ -114,7 +116,7 @@ function fixture(options) {
             result.skills = { self: decode(212), peer: decode(236), refresh: reply.readUInt32LE(260) };
         }
         if (map) result.map = reply.readUInt32LE(256);
-        if (reply.length === 344) {
+        if (reply.length >= 344) {
             const cast = offset => ({
                 id: reply.readUInt32LE(offset), kind: reply.readUInt32LE(offset + 4),
                 x: reply.readFloatLE(offset + 8), y: reply.readFloatLE(offset + 12), age: reply.readUInt32LE(offset + 20),
@@ -126,6 +128,7 @@ function fixture(options) {
                 self: cast(296), peer: cast(320),
             };
         }
+        if (reply.length === 352) result.swordSkins = [reply.readUInt32LE(344), reply.readUInt32LE(348)];
         return result;
     };
     send.query = now => {
@@ -298,6 +301,102 @@ const arenaWithSpike = { ...shieldRules, version: 11 };
 const currentArena = { ...shieldRules, version: 23, map: true };
 const readyRoom = { ...currentArena, version: 24, appearance: true, loadedMap: 0 };
 const equippedRoom = { ...readyRoom, version: 25 };
+const swordSkinRoom = { ...readyRoom, version: 26 };
+const persistentLaserRoom = { ...readyRoom, version: 27 };
+
+test('sword skins are confirmed in seat order and locked by the ready handshake', () => {
+    const send = fixture();
+    const opened = send(host, 1, 0, { ...swordSkinRoom, swordSkin: 5 });
+    const rules = { ...swordSkinRoom, room: opened.room, lobbyEpoch: opened.lobby.epoch };
+    assert.deepEqual(opened.swordSkins, [0, 0], 'a saved preference still needs a room and epoch');
+    assert.deepEqual(send(host, 2, 10, { ...rules, swordSkin: 5 }).swordSkins, [5, 0]);
+    assert.deepEqual(send(guest, 1, 20, { ...rules, swordSkin: 2 }).swordSkins, [5, 2]);
+    assert.deepEqual(send(host, 3, 30, { ...rules, swordSkin: 5 }).swordSkins, [5, 2]);
+    let seq = 3;
+    for (let skin = 0; skin <= 5; ++skin) {
+        assert.deepEqual(send(host, ++seq, seq * 10, { ...rules, swordSkin: skin }).swordSkins, [skin, 2]);
+    }
+    for (const invalid of [6, 0xffffffff]) {
+        assert.deepEqual(send(host, ++seq, seq * 10, { ...rules, swordSkin: invalid }).swordSkins, [5, 2]);
+    }
+    const unconfirmed = send(host, ++seq, seq * 10, { ...rules, swordSkin: 3, lobbyReady: 1 });
+    assert.equal(unconfirmed.lobby.ready, 0);
+    assert.deepEqual(unconfirmed.swordSkins, [5, 2]);
+    assert.equal(send(host, ++seq, seq * 10, { ...rules, swordSkin: 5, lobbyReady: 1 }).lobby.ready, 1);
+    const locked = send(host, ++seq, seq * 10, { ...rules, swordSkin: 3, lobbyReady: 1 });
+    assert.equal(locked.lobby.ready, 1);
+    assert.deepEqual(locked.swordSkins, [5, 2]);
+    const cancelled = send(host, ++seq, seq * 10, { ...rules, swordSkin: 3 });
+    assert.equal(cancelled.lobby.ready, 0);
+    assert.deepEqual(cancelled.swordSkins, [5, 2]);
+    assert.deepEqual(send(host, ++seq, seq * 10, { ...rules, swordSkin: 3 }).swordSkins, [3, 2]);
+    assert.equal(send(host, seq - 1, seq * 10 + 1, { ...rules, swordSkin: 4 }), undefined);
+    assert.deepEqual(send(guest, 2, seq * 10 + 2, { ...rules, swordSkin: 2 }).swordSkins, [3, 2]);
+});
+
+test('both sword skins survive map selection, play, respawn and a rematch', () => {
+    const send = fixture();
+    const { room } = send(host, 1, 0, swordSkinRoom);
+    const initial = { ...swordSkinRoom, room, lobbyEpoch: 1 };
+    const hostLoadout = { swordSkin: 1, lobbySkill: equippedSkill.laser };
+    const guestLoadout = { swordSkin: 4 };
+    const skins = [1, 4];
+    send(host, 2, 10, { ...initial, ...hostLoadout });
+    send(guest, 1, 15, { ...initial, ...guestLoadout });
+    send(host, 3, 20, { ...initial, ...hostLoadout, lobbyReady: 1 });
+    const changed = send(host, 4, 25, { ...initial, ...hostLoadout, selection: 1, swordSkin: 5 });
+    assert.equal(changed.map, 1);
+    assert.deepEqual(changed.lobby, { epoch: 2, present: 3, ready: 0 });
+    assert.deepEqual(changed.swordSkins, skins);
+    const selected = { ...initial, lobbyEpoch: 2, loadedMap: 1 };
+    assert.deepEqual(send(guest, 2, 26, { ...initial, loadedMap: 1, swordSkin: 3 }).swordSkins, skins);
+    assert.deepEqual(send(guest, 3, 27, { ...selected, loadedMap: 0, swordSkin: 3 }).swordSkins, skins);
+    send(host, 5, 28, { ...selected, ...hostLoadout, lobbyReady: 1 });
+    const loading = send(guest, 4, 29, { ...selected, ...guestLoadout, lobbyReady: 1 });
+    assert.equal(loading.phase, 2);
+    assert.deepEqual(loading.swordSkins, skins);
+
+    const inGame = { ...selected, flags: 1, swordSkin: 5, y: 315 };
+    const left = { ...inGame, x: 270 };
+    const right = { ...inGame, x: 1200 };
+    let hostSeq = 5;
+    let guestSeq = 4;
+    send(host, ++hostSeq, 40, left);
+    assert.deepEqual(send(guest, ++guestSeq, 50, right).swordSkins, skins);
+    const playing = send(host, ++hostSeq, 3050, { ...left, castRequest: 1 });
+    assert.equal(playing.phase, 4);
+    assert.equal(playing.equipped.ack, 1, 'the equipped skill prefix remains usable');
+    assert.deepEqual(playing.swordSkins, skins);
+    for (let life = 0; life < 10; ++life) {
+        const now = 3200 + life * 750;
+        const dead = send(guest, ++guestSeq, now, { ...right, life, environmentDeath: 1 });
+        assert.deepEqual(dead.score, [life + 1, 0]);
+        assert.deepEqual(dead.swordSkins, skins);
+        assert.deepEqual(send(host, ++hostSeq, now + 651, left).swordSkins, skins);
+    }
+    const finished = send(host, ++hostSeq, 10700, { ...left, rematch: 1 });
+    assert.equal(finished.phase, 10);
+    const rematch = send(guest, ++guestSeq, 10710, { ...right, rematch: 1 });
+    assert.equal(rematch.round, 2);
+    assert.equal(rematch.map, 1);
+    assert.deepEqual(rematch.swordSkins, skins);
+    send(host, ++hostSeq, 10720, { ...left, round: 2 });
+    send(guest, ++guestSeq, 10730, { ...right, round: 2 });
+    assert.deepEqual(send(host, ++hostSeq, 13730, { ...left, round: 2 }).swordSkins, skins);
+    assert.deepEqual(send(guest, ++guestSeq, 13731, { ...right, round: 2 }).swordSkins, skins);
+});
+
+test('protocols 25 and 26 get the version mismatch reply in their own packet layout', () => {
+    for (const [hostRules, guestRules] of [[swordSkinRoom, equippedRoom], [equippedRoom, swordSkinRoom]]) {
+        const send = fixture();
+        const { room } = send(host, 1, 0, hostRules);
+        const mismatch = send(guest, 1, 10, { ...guestRules, room });
+        assert.equal(mismatch.phase, 7);
+        assert.deepEqual(mismatch.swordSkins, guestRules.version === 26 ? [0, 0] : undefined);
+        const compatible = send(guest, 2, 20, { ...hostRules, room });
+        assert.equal(compatible.lobby.present, 3, 'the incompatible guest did not take a seat');
+    }
+});
 
 test('fireball sweeps the eight rays for five tiles and the volley can only hit once', () => {
     for (const [x, y, expectedHp] of [[250, 400, 3], [185, 485, 3], [272, 400, 4], [220, 465, 4], [100, 400, 3]]) {
@@ -335,6 +434,135 @@ test('laser hits at long range along a cardinal ray only and a cooldown cannot b
         assert.equal(send(host, 8062, { ...pose, castRequest: 4 }).equipped.self.id, 4);
         assert.equal(send(host, 8063, { ...pose, castRequest: 3 }).equipped.ack, 4);
     }
+});
+
+test('persistent laser stays at the cast position until the first hit and both sides see it disappear', () => {
+    const send = startNetworkMatch(persistentLaserRoom, 0, { loadouts: [equippedSkill.laser, 0] });
+    const away = { x: 6050, y: 450 };
+    send(guest, 3050, away);
+    const launch = send(host, 3051, { x: 100, y: 400, castRequest: 1 });
+    assert.deepEqual(launch.equipped.self, { id: 1, kind: equippedSkill.laser, x: 100, y: 400, age: 0 });
+    assert.equal(launch.peerHp, 4);
+    assert.equal(launch.equipped.cooldown, 5000);
+    const moved = send(host, 5000, { x: 200, y: 450 });
+    assert.deepEqual(moved.equipped.self, { ...launch.equipped.self, age: 1949 });
+    const otherView = send(guest, 5001, away);
+    assert.deepEqual(otherView.equipped.peer, { ...launch.equipped.self, age: 1950 });
+    assert.equal(otherView.equipped.cooldown, 0);
+    const hit = send(guest, 5011, { ...away, y: 400 });
+    assert.equal(hit.hp, 3);
+    assert.equal(hit.equipped.peer.id, 0);
+    assert.equal(hit.hits.length, 1);
+    const casterView = send(host, 5012, { x: 200, y: 450 });
+    assert.equal(casterView.peerHp, 3);
+    assert.equal(casterView.equipped.self.id, 0);
+    assert.deepEqual(casterView.hits, hit.hits);
+    const secondRay = send(guest, 5100, { x: 100, y: 400, hitAck: hit.hits[0].id });
+    assert.equal(secondRay.hp, 3);
+    assert.deepEqual(secondRay.hits, []);
+});
+
+test('persistent laser checks all four directions at launch with one shared hit at the center', () => {
+    for (const [x, y] of [[-5000, 400], [5000, 400], [100, -5000], [100, 5000], [100, 400]]) {
+        const send = startNetworkMatch(persistentLaserRoom, 0, { loadouts: [equippedSkill.laser, 0] });
+        send(guest, 3050, { x, y });
+        const launch = send(host, 3051, { x: 100, y: 400, castRequest: 1 });
+        assert.equal(launch.peerHp, 3);
+        assert.equal(launch.hits.length, 1);
+        assert.equal(launch.equipped.self.id, 0);
+    }
+});
+
+test('persistent laser sweeps fast movement, ignores the teleport path and respects Cube rotation', () => {
+    for (const [startY, endY, rotation, hp] of [[350, 450, 0, 3], [310, 490, 0, 4], [427, 427, 0, 4], [427, 427, 45, 3]]) {
+        const send = startNetworkMatch(persistentLaserRoom, 0, { loadouts: [equippedSkill.laser, 0] });
+        send(guest, 3050, { x: 500, y: startY });
+        send(host, 3051, { x: 100, y: 400, castRequest: 1 });
+        const after = send(guest, 3053, { x: 500, y: endY, rotation });
+        assert.equal(after.hp, hp, `start ${startY}, end ${endY}, rotation ${rotation}`);
+        assert.equal(after.equipped.peer.id, hp === 3 ? 0 : 1);
+    }
+});
+
+test('persistent laser stops at the three-second boundary and ignores stale or pre-cast motion', () => {
+    for (const [touchAt, hp] of [[6050, 3], [6051, 4], [6052, 4]]) {
+        const send = startNetworkMatch(persistentLaserRoom, 0, { loadouts: [equippedSkill.laser, 0] });
+        const away = { x: 500, y: 450 };
+        send(guest, 3050, away);
+        send(host, 3051, { x: 100, y: 400, castRequest: 1 });
+        const stillActive = send(guest, 6049, away);
+        assert.equal(stillActive.equipped.peer.age, 2998);
+        const ended = send(guest, touchAt, { ...away, y: 421 });
+        assert.equal(ended.hp, hp);
+        assert.equal(ended.equipped.peer.id, 0);
+    }
+
+    const send = startNetworkMatch(persistentLaserRoom, 0, { loadouts: [equippedSkill.laser, 0] });
+    send(guest, 3050, { x: 500, y: 400 });
+    const launch = send(host, 3350, { x: 100, y: 400, castRequest: 1 });
+    assert.equal(launch.peerHp, 4);
+    assert.equal(launch.equipped.self.id, 1);
+    assert.equal(send(guest, 3351, { x: 500, y: 450 }).hp, 4);
+
+    const beforeCast = startNetworkMatch(persistentLaserRoom, 0, { loadouts: [equippedSkill.laser, 0] });
+    beforeCast(guest, 3050, { x: 500, y: 350 });
+    beforeCast(host, 3090, { x: 100, y: 400, castRequest: 1 });
+    assert.equal(beforeCast(guest, 3100, { x: 500, y: 450 }).hp, 4);
+});
+
+test('manual and invincible shields consume a persistent laser without losing health', () => {
+    for (const invincible of [false, true]) {
+        const send = startNetworkMatch(persistentLaserRoom, 0, {
+            loadouts: [equippedSkill.laser, 0], drawSkill: () => arenaSkill.invincibleShield,
+        });
+        const origin = { x: 100, y: 400 };
+        const away = { x: 500, y: 450 };
+        if (invincible) {
+            for (let now = 3050; now <= 23050; now += 1000) {
+                send(host, now, origin);
+                send(guest, now, away);
+            }
+        }
+        const at = invincible ? 23100 : 3050;
+        send(guest, at, { ...away, shieldRequest: 1 });
+        send(host, at + 1, { ...origin, castRequest: 1 });
+        const blocked = send(guest, at + 50, { ...away, y: 400 });
+        assert.equal(blocked.hp, 4);
+        assert.equal(blocked.equipped.peer.id, 0);
+        assert.equal(blocked.hits.length, 1);
+        assert.equal(blocked.hits[0].flags, 5);
+        assert.equal(blocked.shield.self, invincible ? 400 : 0);
+        assert.equal(send(host, at + 60, origin).equipped.self.id, 0);
+    }
+});
+
+test('persistent laser can hit a confirmed respawn while it is still active', () => {
+    const send = startNetworkMatch(persistentLaserRoom, 1, { loadouts: [equippedSkill.laser, 0] });
+    const away = { x: 1410, y: 380 };
+    send(guest, 3050, away);
+    send(host, 3051, { x: 270, y: 315, castRequest: 1 });
+    assert.equal(send(guest, 3100, { ...away, environmentDeath: 1 }).hp, 0);
+    const unconfirmed = send(guest, 3800, { x: 1410, y: 315, life: 1 });
+    assert.equal(unconfirmed.hp, 4);
+    assert.equal(unconfirmed.equipped.peer.id, 1);
+    const respawn = send(guest, 3801, { x: 1200, y: 315, life: 1 });
+    assert.equal(respawn.hp, 3);
+    assert.equal(respawn.equipped.peer.id, 0);
+});
+
+test('protocol 27 rejects protocol 26 peers, and protocol 26 keeps its instantaneous laser', () => {
+    for (const [hostRules, guestRules] of [[persistentLaserRoom, swordSkinRoom], [swordSkinRoom, persistentLaserRoom]]) {
+        const send = fixture();
+        const { room } = send(host, 1, 0, hostRules);
+        assert.equal(send(guest, 1, 5, { ...guestRules, room }).phase, 7);
+    }
+    const send = startNetworkMatch(swordSkinRoom, 0, { loadouts: [equippedSkill.laser, 0] });
+    send(guest, 3050, { x: 500, y: 450 });
+    assert.equal(send(host, 3051, { x: 100, y: 400, castRequest: 1 }).equipped.self.id, 1);
+    const moved = send(guest, 3100, { x: 500, y: 400 });
+    assert.equal(moved.hp, 4);
+    assert.equal(moved.equipped.peer.id, 1);
+    assert.equal(send(guest, 3231, { x: 500, y: 400 }).equipped.peer.id, 0);
 });
 
 test('homing spike follows a turning target, deals two hearts and expires after three seconds', () => {

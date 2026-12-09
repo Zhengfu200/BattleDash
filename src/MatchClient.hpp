@@ -10,8 +10,9 @@ namespace battledash {
 
 enum class SpawnSide : std::uint32_t { Left, Right };
 enum class RoomRole : std::uint32_t { Host = 1, Guest };
-enum class ArenaMapId : std::uint32_t { Classic, GrandArena, Arena67, None = 0xffffffffu };
+enum class ArenaMapId : std::uint32_t { Classic, GrandArena, Arena67, Arena91, None = 0xffffffffu };
 enum class LobbySkill : std::uint32_t { None, Fireball, Laser, HomingSpike, FreezeFireball };
+enum class SwordSkin : std::uint32_t { Default = 0, Diamond = 1, Ember = 2, Moonsteel = 3, Solar = 4, Void = 5 };
 enum class RoomPhase : std::uint32_t {
     Connecting, Waiting, Loading, Countdown, Playing, NoRoom, Full, WrongArena, Closed, Timeout, Finished,
 };
@@ -34,10 +35,12 @@ struct LobbyState {
     std::uint32_t presentMask = 0;
     std::uint32_t readyMask = 0;
     std::array<LobbySkill, 2> skills{};
+    std::array<SwordSkin, 2> swordSkins{};
 
     bool present(SpawnSide side) const { return (presentMask & (1u << static_cast<unsigned>(side))) != 0; }
     bool ready(SpawnSide side) const { return (readyMask & (1u << static_cast<unsigned>(side))) != 0; }
     LobbySkill skill(SpawnSide side) const { return skills[static_cast<unsigned>(side)]; }
+    SwordSkin swordSkin(SpawnSide side) const { return swordSkins[static_cast<unsigned>(side)]; }
 };
 
 struct CubeAppearance {
@@ -72,11 +75,14 @@ inline constexpr std::uint32_t ShieldCooldownMs = 2500;
 inline constexpr std::uint32_t RandomSkillArenaVersion = 22;
 inline constexpr std::uint32_t ReadyRoomArenaVersion = 24;
 inline constexpr std::uint32_t EquippedSkillArenaVersion = 25;
+inline constexpr std::uint32_t SwordSkinArenaVersion = 26;
+inline constexpr std::uint32_t PersistentLaserArenaVersion = 27;
+inline constexpr std::uint32_t Arena91ArenaVersion = 28;
 inline constexpr std::uint32_t CastCooldownMs = 5000;
 inline constexpr std::uint32_t FreezeDurationMs = 3000;
 inline constexpr float FireballSpeed = 450.f;
 inline constexpr float FireballRange = 150.f;
-inline constexpr float LaserSeconds = 0.18f;
+inline constexpr float LaserSeconds = 3.f;
 inline constexpr float HomingSeconds = 3.f;
 
 struct EquippedCast {
@@ -146,7 +152,7 @@ class MatchClient {
 public:
     ~MatchClient();
     bool open(std::string_view ipv4, std::uint16_t port, RoomRole role, std::uint32_t arenaVersion,
-        std::uint64_t room = 0, bool ownsRelay = false);
+        std::uint64_t room = 0, bool ownsRelay = false, SwordSkin swordSkin = SwordSkin::Default);
     void tick(std::uint32_t readyRound = 0, AvatarState local = {}, std::uint32_t jump = 0, std::uint32_t life = 0,
         std::uint32_t glow = 0, std::uint32_t deathEffect = 0, bool environmentDeath = false);
     void setLobbyReady(bool ready);
@@ -154,6 +160,9 @@ public:
     void selectLobbySkill(LobbySkill skill);
     bool lobbySkillPending() const { return m_requestedLobbySkill != m_lobby.skill(m_side); }
     bool canSelectLobbySkill() const;
+    void selectSwordSkin(SwordSkin skin);
+    bool swordSkinPending() const { return m_requestedSwordSkin != m_lobby.swordSkin(m_side); }
+    bool canSelectSwordSkin() const;
     ArenaMapId selectedMap() const { return m_map; }
     bool hasLoadedMap() const { return m_map == m_loadedMap; }
     bool mapChangePending() const { return m_requestedMap != ArenaMapId::None; }
@@ -199,6 +208,7 @@ private:
 
     void sendDeparture(bool timedOut);
     void closeSocket();
+    bool canSelectLobbyLoadout() const;
 
     UdpSocket m_socket;
     std::uint64_t m_session = 0;
@@ -214,6 +224,7 @@ private:
     LobbyState m_lobby;
     CubeAppearance m_lobbyAppearance;
     LobbySkill m_requestedLobbySkill = LobbySkill::None;
+    SwordSkin m_requestedSwordSkin = SwordSkin::Default;
     ArenaMapId m_map = ArenaMapId::Classic;
     ArenaMapId m_loadedMap = ArenaMapId::Classic;
     ArenaMapId m_requestedMap = ArenaMapId::None;

@@ -15,6 +15,7 @@ namespace {
 
 constexpr char GrandArenaFile[] = "BD-Grand-Arena-v1.transfer.json";
 constexpr char Arena67File[] = "BD-Arena-67.transfer.json";
+constexpr char Arena91File[] = "BD-Arena-91.transfer.json";
 constexpr ccColor4F Cyan{0.18f, 0.9f, 1.f, 1.f};
 constexpr ccColor4F Orange{1.f, 0.58f, 0.21f, 1.f};
 
@@ -51,12 +52,14 @@ char const* arenaMapName(ArenaMapId id) {
     switch (id) {
         case ArenaMapId::GrandArena: return "BD Grand Arena";
         case ArenaMapId::Arena67: return "BD Arena 67";
+        case ArenaMapId::Arena91: return "BD Arena 91";
         default: return "BattleDash Arena";
     }
 }
 
 Result<ArenaMap> loadBundledArena(ArenaMapId id) {
-    auto const* resource = id == ArenaMapId::GrandArena ? GrandArenaFile : id == ArenaMapId::Arena67 ? Arena67File : nullptr;
+    auto const* resource = id == ArenaMapId::GrandArena ? GrandArenaFile :
+        id == ArenaMapId::Arena67 ? Arena67File : id == ArenaMapId::Arena91 ? Arena91File : nullptr;
     if (!resource) return Err("Unknown bundled arena.");
     auto file = utils::file::readString(Mod::get()->getResourcesDir() / resource);
     if (!file) return Err("Bundled arena resource is missing or unreadable.");

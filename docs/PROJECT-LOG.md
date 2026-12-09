@@ -338,3 +338,57 @@ BattleDash `v0.15.0` 面向 Windows x64、Geometry Dash `2.2091` 和 Geode `6.1.
 
 - 将左右对阵准备页、四种主动技能和键盘分发修复纳入同一次发布。README 和联机说明指向 v0.27.1 安装包，源码发布至 `Zhengfu200/BattleDash` 的 `main`。
 - 重新打包 Windows Release。59 项 Node.js 回归通过，核对包内清单、DLL、八份资源和三个中继脚本。发布附件 `battledash.multiplayer.geode` 为 35,885,061 字节，SHA-256 为 `99f11e2f1fdc0102fc5d730619d34719885779ebdbd63bcef62f21fc663a21cf`。本次发布沿用上一节的实机记录，移动、Esc 暂停及 E 施放待用户复验。
+
+## 2026-12-09｜准备页左右选择器与滚动布局验收
+
+- 准备页移除了中央交叉双剑图标，改为房主和客机各持一把朝向对手的默认银蓝剑。主动技能改为左右箭头循环选择，新增本地 `Default`／`Diamond` 剑皮肤占位。标题与关闭按钮固定，席位、准备状态和地图操作区放入可滚动面板。
+- Windows Release 构建成功。包内版本 v0.27.2、DLL 和清单资源均与构建产物一致。59 项 Node.js 回归通过，`git diff --check` 通过。包大小 35,855,342 字节，SHA-256 `414bd065023214d8c819cb447e551d01b8b6d6436df798a4061f233bee05a12d`。
+- 用户确认 v0.27.2 实机验收成功。相关视觉和交互改动已通过验收。
+
+## 2026-12-09｜准备页头像与剑柄间距
+
+- `src/Arena.cpp` 按对局默认剑的剑柄外缘和准备页头像的放大比例计算偏移。两席各向对手方向移剑 9.8 个界面单位，剑身维持原尺寸。
+- Windows Release 构建成功，59 项 Node.js 回归和 `git diff --check` 通过。v0.27.2 测试包 SHA-256 为 `9491e303282a5db44af6ea51955180152cdfb499682772dded028a1b25e8e6b9`。
+- 原隔离房主在完成模组加载前退出。改用 `.tools/game-v6192-death-Host` 和 `.tools/game-v6192-death-Guest` 顺序双开。日志 `Geode 2026-12-09 12.14.21.log` 和 `Geode 2026-12-09 12.14.23.log` 确认两边加载 v0.27.2。两窗口留给用户，间距由用户实机验收。
+
+## 2026-12-09｜v0.28.0 宝剑皮肤
+
+- `src/Arena.cpp` 在准备页加入 Default、Diamond、Ember、Moonsteel、Solar 和 Void 六款循环选项。双方从中继确认值读取剑名和外观，本机在确认后将皮肤写入 Geode 存档。等待确认、换图及准备时锁定自己的选择器。
+- `resources/ui/battledash-sword-*.png` 以已确认的预览轮廓导出五张透明图。统一剑柄外缘、护手和剑尖坐标，沿用准备页的头像间距。准备页和对局复用同一渲染，双剑和四剑继承装备皮肤，长剑只伸长剑刃。伤害、碰撞和转速沿用现有战斗逻辑。
+- `src/MatchClient.*` 和 `server/arena-room.mjs` 将协议升至 26。在 344 字节前缀后追加 8 字节，客户端发送皮肤 ID，中继返回固定席位顺序的确认值。复用房间、世代和包序号校验。换图、复活和重赛保留确认的皮肤，协议 25 与 26 通过现有版本提示区分。README 和 `docs/LAN-SETUP.md` 已更新。
+- 四套 Node.js 测试共 62 项通过，新增双端同步、非法编号、准备锁定、过期请求、换图、复活、重赛和版本差异覆盖。两端 Windows `MatchClient` 通过实际 UDP 中继核对恢复请求、确认状态、地图锁定、开局准备、版本差异和离房。`git diff --check` 通过。
+- Windows Release 构建成功。核对 `build/windows-2.2091/battledash.multiplayer.geode` 的清单、DLL 和 12 份资源。包大小 35,862,133 字节，SHA-256 为 `b197217b65d19b8c7bbb8bff42875c31ee8f630563f60c10a9a1b0d0d5331664`。本机双开包与构建包一致，房主和客机均有可响应窗口，日志 `Geode 2026-12-09 14.14.16.log` 和 `Geode 2026-12-09 14.14.17.log` 均记录加载 v0.28.0。
+- 待用户实机验收六款皮肤、双方画面和持剑间距，核对双剑、四剑、长剑及重新进游戏后的皮肤恢复。
+
+## 2026-12-09｜Diamond 钻石剑素材重绘
+
+- 用户确认六款皮肤已生效。按附图重绘 `resources/ui/battledash-sword-diamond.png`，使用青色直刃、连续晶格高光、阶梯护手和棕色缠柄。PNG 保持 148 × 64 的透明画布，剑柄和剑刃仍在第 48 列分割，适配准备页、普通剑和长剑共用的定位。
+- Windows Release 重新打包成功。核对包内 PNG 与源文件逐字节一致，透明边缘与剑柄接缝检查通过。62 项 Node.js 测试和 `git diff --check` 通过。包大小 35,862,292 字节，SHA-256 为 `091868a4558a44e9b0764ece5688a8917286d7d308aec3c61c65df0755996ede`。
+- 房主和客机均已启动，日志 `Geode 2026-12-09 14.24.12.log` 和 `Geode 2026-12-09 14.24.15.log` 确认两端载入 v0.28.0，两个实例解包的 Diamond 素材均与源文件一致。待用户实机核对新版轮廓在准备页、对局及长剑状态下的表现。
+
+## 2026-12-09｜开发与验收分工
+
+- 按用户要求更新根目录 `AGENTS.md`。Codex 完成代码后构建并部署模组，双开 Geometry Dash 的隔离房主和客机实例后交接。全部验收由用户操作并确认，启动日志仅用于确认加载。
+- 本次变更涉及 `AGENTS.md` 和本交接日志。回读两处并检查文档差异，现有实机验收项仍由用户确认。
+
+## 2026-12-09｜Ember、Solar、Void 动态剑效
+
+- `src/Arena.cpp` 为 Ember 加入橙红火星和短焰弧，为 Solar 加入金色闪光和白金剑弧，为 Void 加入紫色碎片和双叉残影。准备页的粒子随双方席位一起滚动。对局用已同步的皮肤和挥剑位姿绘制最长约 0.12 秒的残影，沿用 v0.28.0 和协议 26。长剑按实际刃长绘制，双剑和四剑减少单刃粒子，自动攻击沿用连续旋转。冻结、死亡、传送、换皮肤、离房和重赛时清理对应的旧效果。
+- Windows Release 构建和 Geode 打包成功，62 项既有 Node.js 回归和 `git diff --check` 通过。核对包内 DLL 与三张剑皮肤素材。构建包和两端安装包均为 35,868,408 字节，SHA-256 为 `974fb6e13c6063320567e70a6d97ee394e1904934c682af21884e4789a44d7da`。本次构建使用当前工作区，也包含已有的房间搜索等待时间修改。
+- 依次启动隔离房主和客机，两窗口均可响应。`.tools/game-v6192-death-Host/geode/logs/Geode 2026-12-09 19.20.29.log` 与 `.tools/game-v6192-death-Guest/geode/logs/Geode 2026-12-09 19.20.33.log` 均记录加载 v0.28.0。待用户验收双方准备页与对局的粒子、短残影、技能叠加和状态切换后的清理。
+
+## 2026-12-09｜v0.28.1 四向持续激光
+
+- 按用户确认的规则，从施放点生成四道固定激光，最长保留 3 秒。四道共用一次接触判定，首次命中扣 1 颗心，右键盾和无敌盾可格挡，两种结算都会让四道光束消失。施放冷却仍为 5 秒。
+- `server/arena-combat.mjs` 用 Cube 在光束轴上的投影检查接触，并扫描相邻有效移动样本。传送只检查落点，复活须先确认新位置。`server/arena-room.mjs` 和 `src/MatchClient.hpp` 将新版隔离为协议 27，复用原有报文，旧房间保留瞬发激光。`src/Arena.cpp` 按中继状态展示固定亮度光束，更新了 README 和联机说明。
+- 四套 Node.js 测试共 69 项通过，覆盖延迟触碰、快速穿过、传送、到期边界、首次接触消失、双端同步、两类格挡、复活和版本兼容。`git diff --check`、Windows Release 构建及 Geode 打包通过。包内 DLL 和三份中继脚本核对一致。构建包和两端安装包均为 35,869,173 字节，SHA-256 为 `ff5352ee205f105b120bd0049b1c9a51e17a1c850cd8215f62ba05f2fc9da3c7`。
+- 隔离房主和客机均已打开。两端启动日志 `Geode 2026-12-09 19.44.41.log` 和 `Geode 2026-12-09 19.44.45.log` 确认加载 v0.28.1。待用户操作验收双端光束、3 秒存续、首次命中和格挡后的消失。
+
+## 2026-12-09｜BD Arena 91 新地图
+
+- 根据用户提供的 `C:/Users/ROG/Downloads/arena 91.gdlvl` 制作 BattleDash 新地图 `BD Arena 91`。输入 SHA-256 为 `4051296f6fd401c253caefbbd9788ba5e461a7ae0edd01ac28d260ba3b1949e8`。新建 `tools/arena-91.mjs` 按固定源哈希生成，保留 199 个原关卡对象及机关属性，删除编辑器 Start Pos，新增两个 BattleDash 标记。输出文件位于 `maps/arena-91/`。
+- 截图上的重生点标注不是关卡对象。按图中左右底部平台和清空校验，重生点编辑器坐标取 `(4425,195)`、`(5295,195)`；按现有导入坐标约定，运行时为 `(4425,285)`、`(5295,285)`。用户给出的原生 Platformer 对象，包括 Dash Orb `#4353`、各类 Orb、Pad 和充能对象均由原版对象数据与引擎保留。项目未为这些机关添加自定义替代逻辑。
+- `src/MatchClient.hpp`、`src/MatchClient.cpp`、`src/Arena.cpp`、`src/ArenaMaps.cpp` 和 `server/arena-room.mjs` 注册第三张可选地图和双端重生坐标。协议号及模组版本提升至 28 / v0.28.2，旧协议无法选择新地图。`mod.json` 将中继资源和地图数据打入包。
+- 相关文件：`tools/arena-91.mjs`、`tools/arena-91.test.mjs`、`maps/arena-91/README.md`、`maps/arena-91/BD-Arena-91.gdlvl`、`maps/arena-91/BD-Arena-91.level.txt`、`maps/arena-91/BD-Arena-91.transfer.json`、上述客户端/中继文件、`CMakeLists.txt`、`mod.json`。
+- 验证：五套 Node.js 回归共 72 项全部通过，覆盖地图对象保留、Dash Orb 属性、重生点支撑及空隙、客户端包数据与中继坐标一致；`git diff --check` 通过。Windows Release 构建和 Geode 打包成功，包内已包含地图资源。构建包 SHA-256 为 `9197ef0382f323060ea16f73b0a33a0862d49cbe0f5956a64d5de801ef4452fd`。房主和客机隔离实例包与构建包相同。双开窗口均响应，启动日志 `.tools/game-v6192-death-Host/geode/logs/Geode 2026-12-09 21.33.03.log` 与 `.tools/game-v6192-death-Guest/geode/logs/Geode 2026-12-09 21.34.25.log` 确认加载 v0.28.2。
+- 待用户实机验收：在准备页选择 **BD Arena 91**；验证左右重生；操作原版 Dash、Pad、Orb 和聚能机关；检查机关触发后的对战表现、受击复活、双端地图一致性和完整对局。启动日志仅证明模组加载，不代表地图和机关已实机验收。

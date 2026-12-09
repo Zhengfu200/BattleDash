@@ -8,7 +8,11 @@
 #include <Geode/modify/MenuLayer.hpp>
 #include <Geode/modify/PlayerObject.hpp>
 #include <Geode/modify/PlayLayer.hpp>
+#include <Geode/ui/Button.hpp>
+#include <Geode/ui/NineSlice.hpp>
 #include <Geode/ui/Popup.hpp>
+#include <Geode/ui/Scrollbar.hpp>
+#include <Geode/ui/ScrollLayer.hpp>
 #include <Geode/ui/TextInput.hpp>
 
 #include "ArenaAppearance.hpp"
@@ -33,7 +37,7 @@ namespace {
 
 constexpr char ArenaSpawnKey[] = "battledash.multiplayer/arena-spawn";
 constexpr char ArenaMatchKey[] = "battledash.multiplayer/arena-match";
-constexpr int ArenaVersion = EquippedSkillArenaVersion;
+constexpr int ArenaVersion = Arena91ArenaVersion;
 constexpr float MiniCubeScale = 0.6f;
 bool openRoomBrowserOnReturn = false;
 constexpr int TileSize = 30;
@@ -349,49 +353,376 @@ void poseTeamMarker(CCDrawNode* marker, CCNode* cube, bool inverted) {
     }
 }
 
+constexpr float SwordPommelCenter = 22.f;
+constexpr float SwordPommelRadius = 2.f;
+constexpr float SwordHiltEdge = SwordPommelCenter - SwordPommelRadius;
+constexpr float SwordBladeBase = 32.f;
+constexpr float SwordBladeTip = 57.f;
+constexpr float SwordTrailLifetime = 0.12f;
+constexpr std::array SwordSkinNames{"Default", "Diamond", "Ember", "Moonsteel", "Solar", "Void"};
+constexpr std::string_view SwordSkinSaveKey = "sword-skin";
+
+SwordSkin savedSwordSkin() {
+    auto const value = Mod::get()->getSavedValue<double>(SwordSkinSaveKey);
+    if (value >= 0. && value <= static_cast<unsigned>(SwordSkin::Void) && value == std::trunc(value)) {
+        return static_cast<SwordSkin>(static_cast<unsigned>(value));
+    }
+    return SwordSkin::Default;
+}
+
 void drawSword(CCDrawNode* sword, bool extended) {
-    auto const bladeX = [extended](float x) { return 32.f + (x - 32.f) * (extended ? 2.f : 1.f); };
+    auto const bladeX = [extended](float x) { return SwordBladeBase + (x - SwordBladeBase) * (extended ? 2.f : 1.f); };
     ccColor4F const outline{0.13f, 0.21f, 0.32f, 1.f};
     ccColor4F const gold{1.f, 0.73f, 0.30f, 1.f};
-    CCPoint blade[]{{32.f, -3.f}, {bladeX(50.f), -3.f}, {bladeX(57.f), 0.f}, {bladeX(50.f), 3.f}, {32.f, 3.f}};
+    CCPoint blade[]{{SwordBladeBase, -3.f}, {bladeX(50.f), -3.f}, {bladeX(SwordBladeTip), 0.f},
+        {bladeX(50.f), 3.f}, {SwordBladeBase, 3.f}};
     sword->clear();
     sword->drawPolygon(blade, 5, {0.69f, 0.88f, 1.f, 1.f}, 0.8f, outline);
     sword->drawSegment({bladeX(34.f), 1.f}, {bladeX(50.f), 1.f}, 0.6f, {0.96f, 0.99f, 1.f, 1.f});
-    sword->drawSegment({22.f, 0.f}, {32.f, 0.f}, 1.8f, outline);
+    sword->drawSegment({SwordPommelCenter, 0.f}, {32.f, 0.f}, 1.8f, outline);
     sword->drawSegment({31.f, -5.f}, {31.f, 5.f}, 1.6f, gold);
-    sword->drawDot({22.f, 0.f}, 2.f, gold);
+    sword->drawDot({SwordPommelCenter, 0.f}, SwordPommelRadius, gold);
 }
 
-struct SwordView {
-    std::array<CCDrawNode*, 4> blades{};
+struct SwordEffectStyle {
+    SwordSkin skin;
+    ccColor4F edge;
+    ccColor4F core;
+};
+
+SwordEffectStyle const* swordEffectStyle(SwordSkin skin) {
+    static constexpr SwordEffectStyle ember{SwordSkin::Ember, {1.f, 0.34f, 0.09f, 1.f}, {1.f, 0.79f, 0.37f, 1.f}};
+    static constexpr SwordEffectStyle solar{SwordSkin::Solar, {1.f, 0.65f, 0.14f, 1.f}, {1.f, 0.96f, 0.71f, 1.f}};
+    static constexpr SwordEffectStyle voidStyle{SwordSkin::Void, {0.54f, 0.29f, 0.92f, 1.f}, {0.82f, 0.65f, 1.f, 1.f}};
+    switch (skin) {
+        case SwordSkin::Ember: return &ember;
+        case SwordSkin::Solar: return &solar;
+        case SwordSkin::Void: return &voidStyle;
+        default: return nullptr;
+    }
+}
+
+void drawSwordMote(CCDrawNode& node, SwordSkin skin, CCPoint p, float size, ccColor4F color, bool bright) {
+    if (skin == SwordSkin::Ember) {
+        node.drawSegment(p - CCPoint{size, size * 0.4f}, p + CCPoint{size, size * 0.4f}, size * 0.36f, color);
+    } else if (skin == SwordSkin::Solar && !bright) {
+        node.drawDot(p, size * 0.60f, color);
+    } else {
+        float const skew = skin == SwordSkin::Void ? size * 0.65f : 0.f;
+        CCPoint points[]{{p.x - size, p.y}, {p.x + skew, p.y - size * 0.72f},
+            {p.x + size, p.y}, {p.x - skew, p.y + size * 0.72f}};
+        node.drawPolygon(points, 4, color, 0.f, color);
+    }
+}
+
+struct SwordVisual {
+    CCNode* root = nullptr;
+    CCDrawNode* defaultArt = nullptr;
+    CCSprite* hilt = nullptr;
+    CCSprite* blade = nullptr;
+    CCDrawNode* motes = nullptr;
+    SwordSkin skin = SwordSkin::Default;
     bool extended = false;
+    float bladeScale = 1.f;
+    float moteTime = 0.f;
 
     void init(CCNode* parent, int z) {
-        for (auto& blade : blades) {
-            blade = CCDrawNode::create();
-            drawSword(blade, false);
-            blade->setVisible(false);
-            parent->addChild(blade, z);
+        root = CCNode::create();
+        defaultArt = CCDrawNode::create();
+        drawSword(defaultArt, false);
+        root->addChild(defaultArt);
+        parent->addChild(root, z);
+    }
+
+    void update(SwordSkin selected, SpawnSide side, bool longSword = false) {
+        if (skin == selected && extended == longSword) return;
+        if (skin != selected) {
+            clearMotes();
+            if (hilt) hilt->removeFromParent();
+            if (blade) blade->removeFromParent();
+            hilt = blade = nullptr;
+            skin = selected;
+            if (skin != SwordSkin::Default) loadSprites(side);
+            defaultArt->setVisible(!blade);
+        }
+        extended = longSword;
+        if (blade) blade->setScaleX(bladeScale * (extended ? 2.f : 1.f));
+        else drawSword(defaultArt, extended);
+    }
+
+    float tip() const {
+        return extended ? SwordBladeBase + 2.f * (SwordBladeTip - SwordBladeBase) : SwordBladeTip;
+    }
+
+    void clearMotes() {
+        moteTime = 0.f;
+        if (motes) motes->clear();
+    }
+
+    void updateMotes(SpawnSide side, int bladeIndex, int bladeCount, float dt) {
+        auto const* style = blade ? swordEffectStyle(skin) : nullptr;
+        if (!style) return;
+        if (!motes) {
+            motes = CCDrawNode::create();
+            if (!motes) return;
+            root->addChild(motes, 1);
+        }
+        motes->clear();
+        moteTime = std::fmod(moteTime + std::clamp(dt, 0.f, 0.1f), 9.f);
+        int const count = bladeCount == 1 ? 7 : bladeCount == 2 ? 4 : 3;
+        float const hand = side == SpawnSide::Left ? 1.f : -1.f;
+        float const span = tip() - SwordBladeBase;
+        for (int i = 0; i < count; ++i) {
+            float const phase = moteTime / 0.75f + i * 0.382f + bladeIndex * 0.217f + (hand < 0.f ? 0.18f : 0.f);
+            int const cycle = static_cast<int>(phase);
+            float const age = phase - cycle;
+            float const seed = ((i * 7 + cycle * 5 + bladeIndex * 3) % 12) / 11.f;
+            float const flank = i % 2 == 0 ? hand : -hand;
+            bool const bright = i % 3 == 0;
+            float along;
+            float across;
+            switch (skin) {
+                case SwordSkin::Ember:
+                    along = 0.22f + 0.72f * seed + age * 0.17f;
+                    across = flank * (3.8f + age * (4.8f + seed * 3.f));
+                    break;
+                case SwordSkin::Solar:
+                    along = 0.15f + 0.33f * seed + age * 0.55f;
+                    across = flank * (4.5f + 2.4f * std::sin(age * std::numbers::pi_v<float>));
+                    break;
+                default: // Void motes converge on the two tips.
+                    along = 0.50f + 0.28f * seed + age * 0.25f;
+                    across = flank * (10.f - age * 5.8f);
+                    break;
+            }
+            auto color = bright ? style->core : style->edge;
+            color.a = (bright ? 0.84f : 0.63f) * std::min(age * 6.f, 1.f) * (1.f - age);
+            auto const size = (0.82f + seed * 0.75f) * (bright ? 1.2f : 1.f);
+            drawSwordMote(*motes, skin, {SwordBladeBase + span * along, across}, size, color, bright);
         }
     }
 
-    void update(CCNode* avatar, SpawnSide side, float swing, ArenaSkill skill) {
-        if (!blades.front()) return;
+    void loadSprites(SpawnSide side) {
+        std::array const textures{"battledash-sword-diamond.png"_spr, "battledash-sword-ember.png"_spr,
+            "battledash-sword-moonsteel.png"_spr, "battledash-sword-solar.png"_spr, "battledash-sword-void.png"_spr};
+        auto const* file = textures[static_cast<unsigned>(skin) - 1];
+        hilt = CCSprite::create(file);
+        if (!hilt) {
+            log::warn("BattleDash could not load sword texture {}", file);
+            return;
+        }
+        auto const size = hilt->getContentSize();
+        // This boundary matches the PNG split even when Cocos changes the texture's point scale.
+        auto const hiltWidth = size.width * (48.f / 148.f);
+        auto const bladeWidth = size.width - hiltWidth;
+        auto* texture = hilt->getTexture();
+        texture->setAliasTexParameters();
+        blade = CCSprite::createWithTexture(texture, {hiltWidth, 0.f, bladeWidth, size.height});
+        if (!blade) {
+            hilt = nullptr;
+            return;
+        }
+        hilt->setTextureRect({0.f, 0.f, hiltWidth, size.height});
+        hilt->setAnchorPoint({0.f, 0.5f});
+        blade->setAnchorPoint({0.f, 0.5f});
+        hilt->setPositionX(SwordHiltEdge);
+        blade->setPositionX(SwordBladeBase);
+        hilt->setScaleX((SwordBladeBase - SwordHiltEdge) / hiltWidth);
+        bladeScale = (SwordBladeTip - SwordBladeBase) / bladeWidth;
+        // The right seat already rotates the sword 180 degrees. Reflect the art
+        // across its local blade axis so the resting sword is mirrored horizontally.
+        auto const heightScale = (side == SpawnSide::Right ? -16.f : 16.f) / size.height;
+        hilt->setScaleY(heightScale);
+        blade->setScaleY(heightScale);
+        root->addChild(hilt);
+        root->addChild(blade);
+    }
+};
+
+struct SwordTrail {
+    struct Pose {
+        CCPoint center;
+        float rotation;
+        double time;
+
+        CCPoint point(float radius, float offset = 0.f) const {
+            float const radians = -rotation * std::numbers::pi_v<float> / 180.f;
+            float const x = std::cos(radians);
+            float const y = std::sin(radians);
+            return center + CCPoint{x * radius - y * offset, y * radius + x * offset};
+        }
+    };
+
+    std::array<Pose, 16> poses{};
+    std::size_t size = 0;
+    float previousProgress = 1.f;
+    bool wasAutomatic = false;
+
+    void clear() {
+        size = 0;
+        previousProgress = 1.f;
+        wasAutomatic = false;
+    }
+
+    void addPose(Pose pose) {
+        if (size == poses.size()) {
+            std::move(poses.begin() + 1, poses.end(), poses.begin());
+            --size;
+        }
+        poses[size++] = pose;
+    }
+
+    void drawBand(CCDrawNode& node, Pose const& from, Pose const& to, float radius, float offset,
+        float fromWidth, float toWidth, ccColor4F color) const {
+        CCPoint points[]{from.point(radius - fromWidth, offset), from.point(radius + fromWidth, offset),
+            to.point(radius + toWidth, offset), to.point(radius - toWidth, offset)};
+        if ((points[1] - points[0]).cross(points[2] - points[0]) < 0.f) std::reverse(std::begin(points), std::end(points));
+        node.drawPolygon(points, 4, color, 0.f, color);
+    }
+
+    void drawSweep(CCDrawNode& node, SwordEffectStyle const& style, Pose const& from, Pose const& to,
+        double now, float tip, float hand, float opacity) const {
+        auto const age = [now](Pose const& pose) {
+            return std::clamp(static_cast<float>(now - pose.time) / SwordTrailLifetime, 0.f, 1.f);
+        };
+        float const fromFade = 1.f - age(from);
+        float const toFade = 1.f - age(to);
+        auto edge = style.edge;
+        auto core = style.core;
+        edge.a = (fromFade + toFade) * 0.25f * opacity;
+        core.a = edge.a * 1.18f;
+        float const span = tip - SwordBladeBase;
+        float const outer = tip - span * 0.07f;
+        auto const band = [&](float radius, float offset, float width, ccColor4F color) {
+            drawBand(node, from, to, radius, offset, width * fromFade, width * toFade, color);
+        };
+        switch (style.skin) {
+            case SwordSkin::Ember:
+                band(outer - 2.f, 0.f, 3.8f, edge);
+                band(outer - 0.7f, 0.f, 1.05f, core);
+                break;
+            case SwordSkin::Solar:
+                band(outer - 2.5f, 0.f, 4.6f, edge);
+                band(outer, 0.f, 1.4f, core);
+                break;
+            default: // The two Void forks sweep distinct paths.
+                band(outer, hand * 4.2f, 1.9f, edge);
+                band(outer - span * 0.18f, -hand * 4.2f, 1.3f, core);
+                break;
+        }
+    }
+
+    void update(CCDrawNode& node, SwordEffectStyle const& style, Pose const& current, float progress,
+        bool automatic, float tip, float hand, int bladeCount) {
+        bool const swinging = progress < 1.f;
+        bool const ending = !swinging && !wasAutomatic && previousProgress > 0.7f && previousProgress < 1.f;
+        if (swinging && !automatic && (wasAutomatic || progress + 0.5f < previousProgress)) size = 0;
+        previousProgress = progress;
+        wasAutomatic = automatic;
+
+        auto oldest = poses.begin();
+        auto end = oldest + size;
+        while (oldest != end && current.time - oldest->time >= SwordTrailLifetime) ++oldest;
+        if (oldest != poses.begin()) {
+            size = static_cast<std::size_t>(std::move(oldest, end, poses.begin()) - poses.begin());
+        }
+
+        bool extend = false;
+        if (swinging || ending) {
+            if (size) {
+                auto const turn = std::remainder(current.rotation - poses[size - 1].rotation, 360.f);
+                extend = -hand * turn > 0.4f;
+                if (std::abs(turn) > 100.f) size = 0;
+            }
+            if (!size || (extend && current.time - poses[size - 1].time >= 1.0 / 100.0)) {
+                addPose(current);
+                extend = false;
+            }
+        }
+
+        float const opacity = bladeCount == 1 ? 1.f : bladeCount == 2 ? 0.8f : 0.62f;
+        for (std::size_t i = 1; i < size; ++i) {
+            drawSweep(node, style, poses[i - 1], poses[i], current.time, tip, hand, opacity);
+        }
+        if (extend && size) drawSweep(node, style, poses[size - 1], current, current.time, tip, hand, opacity);
+
+        for (std::size_t i = 0; i < size; ++i) {
+            auto const& pose = poses[i];
+            int const step = static_cast<int>(std::floor(pose.rotation / 11.f));
+            if (step % (bladeCount == 1 ? 2 : 3) != 0) continue;
+            float const age = static_cast<float>(current.time - pose.time) / SwordTrailLifetime;
+            float const flank = step % 4 == 0 ? hand : -hand;
+            auto color = style.core;
+            color.a = 0.77f * (1.f - age) * opacity;
+            auto const p = pose.point(tip - 4.f + age * 5.f, flank * (3.f + age * 6.f));
+            float const radius = 1.6f - age * 0.65f;
+            if (style.skin == SwordSkin::Solar) {
+                node.drawSegment(p - CCPoint{radius, 0.f}, p + CCPoint{radius, 0.f}, 0.33f, color);
+                node.drawSegment(p - CCPoint{0.f, radius * 1.25f}, p + CCPoint{0.f, radius * 1.25f}, 0.33f, color);
+            } else drawSwordMote(node, style.skin, p, radius, color, true);
+        }
+    }
+};
+
+struct SwordView {
+    std::array<SwordVisual, 4> blades{};
+    std::array<SwordTrail, 4> trails{};
+    CCDrawNode* trailLayer = nullptr;
+    double effectTime = 0.0;
+    int previousBladeCount = 0;
+
+    void init(CCNode* parent, int z) {
+        trailLayer = CCDrawNode::create();
+        if (trailLayer) parent->addChild(trailLayer, z);
+        for (auto& blade : blades) {
+            blade.init(parent, z);
+            blade.root->setVisible(false);
+        }
+    }
+
+    void clearEffects() {
+        if (trailLayer) trailLayer->clear();
+        for (auto& trail : trails) trail.clear();
+        for (auto& blade : blades) blade.clearMotes();
+    }
+
+    void update(CCNode* avatar, SpawnSide side, float swing, ArenaSkill skill, SwordSkin skin,
+        float dt, bool showEffects, bool showSweep) {
+        if (!blades.front().root) return;
         int const count = skill == ArenaSkill::QuadSwords ? 4 : skill == ArenaSkill::DualSwords ? 2 : 1;
         bool const visible = avatar && avatar->isVisible();
-        bool const longSword = skill == ArenaSkill::LongSword;
-        if (longSword != extended) {
-            drawSword(blades.front(), longSword);
-            extended = longSword;
+        auto const hand = side == SpawnSide::Left ? 1.f : -1.f;
+        auto const rotation = hand > 0.f ? -360.f * swing : 180.f + 360.f * swing;
+        auto const* style = showEffects ? swordEffectStyle(skin) : nullptr;
+        effectTime += std::max(dt, 0.f);
+        if (trailLayer) trailLayer->clear();
+        if (count != previousBladeCount) {
+            for (auto& trail : trails) trail.clear();
+            previousBladeCount = count;
         }
-        auto const rotation = side == SpawnSide::Left ? -360.f * swing : 180.f + 360.f * swing;
         for (int i = 0; i < 4; ++i) {
-            auto* blade = blades[i];
-            blade->setVisible(visible && i < count);
-            if (visible && i < count) {
-                blade->setPosition(avatar->getPosition());
-                blade->setRotation(rotation - i * 360.f / count);
+            auto& blade = blades[i];
+            auto& trail = trails[i];
+            bool const wasVisible = blade.root->isVisible();
+            blade.root->setVisible(visible && i < count);
+            if (!blade.root->isVisible()) {
+                if (wasVisible) blade.clearMotes();
+                trail.clear();
+                continue;
             }
+            bool const extended = skill == ArenaSkill::LongSword;
+            if (blade.skin != skin || blade.extended != extended) trail.clear();
+            blade.update(skin, side, extended);
+            auto const center = avatar->getPosition();
+            auto const angle = rotation - i * 360.f / count;
+            blade.root->setPosition(center);
+            blade.root->setRotation(angle);
+            if (style && blade.blade) blade.updateMotes(side, i, count, dt);
+            else blade.clearMotes();
+            if (style && blade.blade && showSweep && trailLayer) {
+                trail.update(*trailLayer, *style, {center, angle, effectTime}, swing,
+                    skill == ArenaSkill::AutoAttack, blade.tip(), hand, count);
+            } else trail.clear();
         }
     }
 };
@@ -696,12 +1027,14 @@ struct EquippedCastView {
 
     void update(EquippedCast const& cast, float age, float delta) {
         if (!root) return;
-        root->setVisible(cast.id != 0);
         if (!cast.id) {
+            root->setVisible(false);
             previousId = 0;
             return;
         }
         bool const laser = cast.skill == LobbySkill::Laser;
+        bool const newCast = cast.id != previousId || cast.skill != skill;
+        if (newCast || !laser) root->setVisible(true);
         bool const homing = cast.skill == LobbySkill::HomingSpike;
         int const count = homing ? 1 : cast.skill == LobbySkill::Fireball ? 8 : 4;
         CCPoint const origin{cast.x, cast.y};
@@ -719,13 +1052,13 @@ struct EquippedCastView {
             skill = cast.skill;
         }
         if (laser) {
-            beams->clear();
-            float const alpha = std::clamp(1.f - age / LaserSeconds, 0.f, 1.f);
-            for (auto const direction : {CCPoint{1.f, 0.f}, CCPoint{-1.f, 0.f}, CCPoint{0.f, 1.f}, CCPoint{0.f, -1.f}}) {
-                auto const end = origin + direction * 24000.f;
-                if (alpha > 0.f) {
-                    beams->drawSegment(origin, end, 6.f, {0.14f, 0.71f, 1.f, 0.65f * alpha});
-                    beams->drawSegment(origin, end, 2.f, {0.83f, 1.f, 1.f, alpha});
+            if (age >= LaserSeconds) root->setVisible(false);
+            if (newCast) {
+                beams->clear();
+                for (auto const direction : {CCPoint{1.f, 0.f}, CCPoint{-1.f, 0.f}, CCPoint{0.f, 1.f}, CCPoint{0.f, -1.f}}) {
+                    auto const end = origin + direction * 24000.f;
+                    beams->drawSegment(origin, end, 6.f, {0.14f, 0.71f, 1.f, 0.65f});
+                    beams->drawSegment(origin, end, 2.f, {0.83f, 1.f, 1.f, 1.f});
                 }
             }
         } else if (homing) {
@@ -814,11 +1147,11 @@ public:
 
 private:
     bool init(std::function<void(ArenaMapId)> choose) {
-        if (!Popup::init(278.f, 188.f)) return false;
+        if (!Popup::init(278.f, 224.f)) return false;
         m_choose = std::move(choose);
         setTitle("Choose Arena");
-        float y = 120.f;
-        for (auto const id : {ArenaMapId::Classic, ArenaMapId::GrandArena, ArenaMapId::Arena67}) {
+        float y = 150.f;
+        for (auto const id : {ArenaMapId::Classic, ArenaMapId::GrandArena, ArenaMapId::Arena67, ArenaMapId::Arena91}) {
             auto* button = CCMenuItemSpriteExtra::create(ButtonSprite::create(arenaMapName(id), 0.50f),
                 this, menu_selector(ArenaMapPicker::onChoose));
             button->setTag(static_cast<int>(id));
@@ -845,46 +1178,6 @@ char const* lobbySkillName(LobbySkill skill) {
     return LobbySkillNames[static_cast<unsigned>(skill)];
 }
 
-class ArenaSkillPicker final : public Popup {
-public:
-    static ArenaSkillPicker* create(LobbySkill current, std::function<void(LobbySkill)> choose) {
-        auto* popup = new ArenaSkillPicker();
-        if (!popup->init(current, std::move(choose))) {
-            delete popup;
-            return nullptr;
-        }
-        popup->autorelease();
-        return popup;
-    }
-
-private:
-    bool init(LobbySkill current, std::function<void(LobbySkill)> choose) {
-        if (!Popup::init(250.f, 236.f)) return false;
-        m_choose = std::move(choose);
-        setTitle("Active Skill");
-        float y = 174.f;
-        for (unsigned index = 0; index < LobbySkillNames.size(); ++index) {
-            auto* sprite = ButtonSprite::create(LobbySkillNames[index], 112, 112, 0.45f, true);
-            if (index == static_cast<unsigned>(current)) sprite->m_label->setColor({192, 255, 139});
-            auto* button = CCMenuItemSpriteExtra::create(sprite, this, menu_selector(ArenaSkillPicker::onChoose));
-            button->setTag(index);
-            button->setPosition({125.f, y});
-            m_buttonMenu->addChild(button);
-            y -= 34.f;
-        }
-        return true;
-    }
-
-    void onChoose(CCObject* sender) {
-        auto const skill = static_cast<LobbySkill>(sender->getTag());
-        auto choose = std::move(m_choose);
-        onClose(nullptr);
-        choose(skill);
-    }
-
-    std::function<void(LobbySkill)> m_choose;
-};
-
 class ArenaLobbyPopup final : public Popup {
 public:
     static ArenaLobbyPopup* create(std::shared_ptr<MatchClient> match) {
@@ -898,14 +1191,21 @@ public:
     }
 
 private:
+    struct ChoiceRow {
+        CCLabelBMFont* value = nullptr;
+        std::array<Button*, 2> arrows{};
+        std::array<CCDrawNode*, 2> arrowArt{};
+    };
+
     struct SeatView {
+        CCNode* occupied = nullptr;
         SimplePlayer* cube = nullptr;
         std::optional<CubeAppearance> appearance;
-        CCLabelBMFont* skillTitle = nullptr;
-        CCLabelBMFont* skill = nullptr;
+        SwordVisual sword;
+        ChoiceRow skill;
+        ChoiceRow skin;
         CCSprite* checkOn = nullptr;
         CCSprite* checkOff = nullptr;
-        CCNode* readyRow = nullptr;
         CCLabelBMFont* readyText = nullptr;
     };
 
@@ -919,77 +1219,129 @@ private:
         if (!cache->spriteFrameByName("GJ_checkOn_001.png") || !cache->spriteFrameByName("GJ_checkOff_001.png")) {
             cache->addSpriteFramesWithFile("GJ_GameSheet03.plist");
         }
-        if (auto* versus = CCSprite::create("battledash-versus-swords.png"_spr)) {
-            versus->setPosition({175.f, 155.f});
-            versus->setScale(51.f / versus->getContentSize().width);
-            m_mainLayer->addChild(versus);
-        } else {
-            log::warn("BattleDash could not load the Versus swords image");
-            addLabel("VS", {175.f, 155.f}, 0.65f);
+        constexpr CCSize viewport{322.f, 194.f};
+        constexpr CCSize contentSize{viewport.width, 283.f};
+        auto* scroll = ScrollLayer::create(viewport);
+        scroll->setPosition({172.f, 112.f});
+        m_mainLayer->addChild(scroll);
+        auto* scrollbar = Scrollbar::create(scroll, Scrollbar::Style::GDScrollbar);
+        scrollbar->setPosition({338.f, 112.f});
+        scrollbar->setID("ready-room-scrollbar");
+        m_mainLayer->addChild(scrollbar);
+        scroll->setID("ready-room-scroll");
+        scroll->m_contentLayer->setContentSize(contentSize);
+        m_content = CCNode::create();
+        m_content->setContentSize(contentSize);
+        scroll->m_contentLayer->addChild(m_content);
+        addSeat(SpawnSide::Left, 76.f, host, host ? "Host (You)" : "Host", {46, 230, 255});
+        addSeat(SpawnSide::Right, 246.f, !host, host ? "Guest" : "Guest (You)", {255, 148, 48});
+        m_waiting = addLabel("Waiting for Guest", {246.f, 219.f}, 0.33f, m_content);
+        m_mapName = addLabel("", {161.f, 24.f}, 0.36f, m_content);
+        m_status = addLabel("", {161.f, 48.f}, 0.30f, m_content);
+        addScrollButton(ButtonSprite::create("Leave", 0.43f), m_content, {38.f, 24.f},
+            [this](Button*) { onClose(nullptr); });
+        if (host) {
+            m_maps = addScrollButton(ButtonSprite::create("Change Map", 0.43f), m_content, {271.f, 24.f},
+                [this](Button*) { onMaps(); });
         }
-        addSeat(SpawnSide::Left, 85.f, host, host ? "Host (You)" : "Host", {46, 230, 255});
-        addSeat(SpawnSide::Right, 265.f, !host, host ? "Guest" : "Guest (You)", {255, 148, 48});
-        m_waiting = addLabel("Waiting for Guest", {265.f, 155.f}, 0.33f);
-        m_mapName = addLabel("", {175.f, 28.f}, 0.36f);
-        m_status = addLabel("", {175.f, 46.f}, 0.30f);
-        addButton("Leave", 49.f, menu_selector(ArenaLobbyPopup::onClose));
-        if (host) m_maps = addButton("Change Map", 284.f, menu_selector(ArenaLobbyPopup::onMaps));
+        geode::cocos::handleTouchPriority(this);
+        scroll->scrollToTop();
         refresh();
         scheduleUpdate();
         return true;
     }
 
-    CCLabelBMFont* addLabel(char const* text, CCPoint position, float scale, CCNode* parent = nullptr) {
+    CCLabelBMFont* addLabel(char const* text, CCPoint position, float scale, CCNode* parent) {
         auto* label = CCLabelBMFont::create(text, "bigFont.fnt");
         label->setPosition(position);
         label->setScale(scale);
-        (parent ? parent : m_mainLayer)->addChild(label);
+        parent->addChild(label);
         return label;
     }
 
-    CCMenuItemSpriteExtra* addButton(char const* text, float x, SEL_MenuHandler action) {
-        auto* button = CCMenuItemSpriteExtra::create(ButtonSprite::create(text, 0.43f), this, action);
-        button->setPosition({x, 28.f});
-        m_buttonMenu->addChild(button);
+    Button* addScrollButton(CCNode* art, CCNode* parent, CCPoint position, Button::ButtonCallback action) {
+        auto* button = Button::createWithNode(art, std::move(action));
+        button->setScaleMultiplier(1.08f);
+        button->setSwallowTouches(false);
+        button->setDragCancelDistance(6.f);
+        button->setPosition(position);
+        parent->addChild(button);
         return button;
     }
 
+    ChoiceRow addChoice(CCNode* parent, CCPoint position, char const* title, char const* initial,
+        ccColor3B color, std::function<void(int)> choose = {}) {
+        addLabel(title, position + CCPoint{0.f, 24.f}, 0.34f, parent)->setColor(color);
+        auto* plate = NineSlice::create("square02b_001.png");
+        plate->setScale(0.30f);
+        plate->setContentSize({103.f / 0.30f, 27.f / 0.30f});
+        plate->setColor({0, 0, 0});
+        plate->setOpacity(105);
+        plate->setPosition(position);
+        parent->addChild(plate);
+        ChoiceRow row;
+        row.value = addLabel(initial, position, 0.34f, parent);
+        if (!choose) return row;
+        for (int direction : {-1, 1}) {
+            auto* arrow = CCDrawNode::create();
+            arrow->setContentSize({21.f, 26.f});
+            CCPoint triangle[]{{4.f, 4.f}, {17.f, 13.f}, {4.f, 22.f}};
+            if (direction < 0) {
+                for (auto& point : triangle) point.x = 21.f - point.x;
+                std::swap(triangle[0], triangle[2]);
+            }
+            arrow->drawPolygon(triangle, 3, {1.f, 1.f, 1.f, 1.f}, 1.35f, {0.12f, 0.07f, 0.05f, 1.f});
+            arrow->setAnchorPoint({0.5f, 0.5f});
+            auto const index = direction > 0 ? 1 : 0;
+            row.arrowArt[index] = arrow;
+            row.arrows[index] = addScrollButton(arrow, parent,
+                position + CCPoint{direction * 64.f, 0.f}, [choose, direction](Button*) { choose(direction); });
+        }
+        return row;
+    }
+
     void addSeat(SpawnSide side, float x, bool local, char const* name, ccColor3B color) {
-        constexpr float skillY = 99.f;
-        constexpr float readyY = 65.f;
+        constexpr float readyY = 75.f;
+        constexpr float cubeScale = 1.65f;
+        constexpr float swordScale = 1.16f;
+        // Match the in-game gap at the preview Cube's scale while keeping the swords compact.
+        constexpr float swordOffset = SwordHiltEdge * (cubeScale - swordScale);
         auto& seat = m_seats[static_cast<unsigned>(side)];
-        addLabel(name, {x, 197.f}, 0.48f)->setColor(color);
+        addLabel(name, {x, 266.f}, 0.48f, m_content)->setColor(color);
+        seat.occupied = CCNode::create();
+        m_content->addChild(seat.occupied);
         seat.cube = SimplePlayer::create(1);
-        seat.cube->setPosition({x, 155.f});
-        seat.cube->setScale(1.65f);
-        m_mainLayer->addChild(seat.cube);
-        seat.skillTitle = addLabel("Active Skill", {x, 122.f}, 0.32f);
-        seat.skillTitle->setColor(color);
+        seat.cube->setPosition({x, 219.f});
+        seat.cube->setScale(cubeScale);
+        seat.occupied->addChild(seat.cube);
+        seat.sword.init(seat.occupied, 1);
+        auto* sword = seat.sword.root;
+        bool const left = side == SpawnSide::Left;
+        sword->setPosition(seat.cube->getPosition() + CCPoint{left ? swordOffset : -swordOffset, 0.f});
+        sword->setScale(swordScale);
+        sword->setRotation(left ? 0.f : 180.f);
         if (local) {
-            m_skillSprite = ButtonSprite::create("None", 84, 84, 0.39f, true);
-            m_skillSprite->setScale(0.80f);
-            m_skillButton = CCMenuItemSpriteExtra::create(m_skillSprite, this, menu_selector(ArenaLobbyPopup::onSkills));
-            m_skillButton->setPosition({x, skillY});
-            m_buttonMenu->addChild(m_skillButton);
+            seat.skill = addChoice(seat.occupied, {x, 160.f}, "Active Skill", "None", color,
+                [this](int direction) { cycleSkill(direction); });
+            seat.skin = addChoice(seat.occupied, {x, 109.f}, "Sword Skin", "Default", color,
+                [this](int direction) { cycleSwordSkin(direction); });
         } else {
-            seat.skill = addLabel("None", {x, skillY}, 0.42f);
+            seat.skill = addChoice(seat.occupied, {x, 160.f}, "Active Skill", "None", color);
+            seat.skin = addChoice(seat.occupied, {x, 109.f}, "Sword Skin", "Default", color);
         }
 
         auto* row = CCNode::create();
+        row->setAnchorPoint({0.5f, 0.5f});
         constexpr CCSize readyRowSize{118.f, 24.f};
         row->setContentSize(readyRowSize);
         seat.checkOn = addReadyIcon("GJ_checkOn_001.png", row);
         seat.checkOff = addReadyIcon("GJ_checkOff_001.png", row);
         seat.readyText = addLabel("", {65.f, 12.f}, 0.34f, row);
         if (local) {
-            m_readyButton = CCMenuItemSpriteExtra::create(row, this, menu_selector(ArenaLobbyPopup::onToggleReady));
-            m_readyButton->setPosition({x, readyY});
-            m_buttonMenu->addChild(m_readyButton);
-            seat.readyRow = m_readyButton;
+            m_readyButton = addScrollButton(row, seat.occupied, {x, readyY}, [this](Button*) { onToggleReady(); });
         } else {
-            row->setPosition({x - readyRowSize.width / 2.f, readyY - readyRowSize.height / 2.f});
-            m_mainLayer->addChild(row);
-            seat.readyRow = row;
+            row->setPosition({x, readyY});
+            seat.occupied->addChild(row);
         }
     }
 
@@ -1003,22 +1355,28 @@ private:
         return icon;
     }
 
-    void onToggleReady(CCObject*) {
+    void onToggleReady() {
         m_match->setLobbyReady(!m_match->lobby().ready(m_match->side()));
         refresh();
     }
 
-    void onSkills(CCObject*) {
+    void cycleSkill(int direction) {
         if (!m_match->canSelectLobbySkill()) return;
-        if (auto* picker = ArenaSkillPicker::create(m_match->lobby().skill(m_match->side()), [self = Ref(this)](LobbySkill skill) {
-            if (self->m_match) {
-                self->m_match->selectLobbySkill(skill);
-                self->refresh();
-            }
-        })) picker->show();
+        constexpr int count = static_cast<int>(LobbySkillNames.size());
+        auto const current = static_cast<int>(m_match->lobby().skill(m_match->side()));
+        m_match->selectLobbySkill(static_cast<LobbySkill>((current + count + direction) % count));
+        refresh();
     }
 
-    void onMaps(CCObject*) {
+    void cycleSwordSkin(int direction) {
+        if (!m_match->canSelectSwordSkin()) return;
+        constexpr int count = static_cast<int>(SwordSkinNames.size());
+        auto const current = static_cast<int>(m_match->lobby().swordSkin(m_match->side()));
+        m_match->selectSwordSkin(static_cast<SwordSkin>((current + count + direction) % count));
+        refresh();
+    }
+
+    void onMaps() {
         if (auto* picker = ArenaMapPicker::create([self = Ref(this)](ArenaMapId id) {
             if (self->m_match) self->m_match->requestMap(id);
         })) picker->show();
@@ -1043,7 +1401,7 @@ private:
         log::info("BattleDash selected bundled arena {}", arenaMapName(id));
     }
 
-    void refresh() {
+    void refresh(float dt = 0.f) {
         auto const& lobby = m_match->lobby();
         auto const ownSide = m_match->side();
         auto const showSeat = [&](SpawnSide side) {
@@ -1051,23 +1409,20 @@ private:
             bool const local = side == ownSide;
             bool const present = lobby.present(side);
             bool const ready = lobby.ready(side);
-            seat.cube->setVisible(present);
-            seat.skillTitle->setVisible(present);
-            seat.readyRow->setVisible(present);
-            if (seat.skill) seat.skill->setVisible(present);
+            if (!present && seat.occupied->isVisible()) seat.sword.clearMotes();
+            seat.occupied->setVisible(present);
             if (!present) return;
             auto const appearance = local ? m_localAppearance : m_match->peerAppearance();
             if (appearance != seat.appearance) {
                 paintAvatar(seat.cube, appearance);
                 seat.appearance = appearance;
             }
-            auto const* skill = lobbySkillName(lobby.skill(side));
-            if (local && m_skillSprite->m_caption != skill) {
-                m_skillSprite->setString(skill);
-                m_skillButton->updateSprite();
-            } else if (!local) {
-                seat.skill->setString(skill);
-            }
+            seat.skill.value->setString(lobbySkillName(lobby.skill(side)));
+            seat.skill.value->limitLabelWidth(96.f, 0.34f, 0.15f);
+            auto const skin = lobby.swordSkin(side);
+            seat.skin.value->setString(SwordSkinNames[static_cast<unsigned>(skin)]);
+            seat.sword.update(skin, side);
+            seat.sword.updateMotes(side, 0, 1, dt);
             if (seat.checkOn) seat.checkOn->setVisible(ready);
             if (seat.checkOff) seat.checkOff->setVisible(!ready);
             seat.readyText->setString(ready ? "Ready" : "Not Ready");
@@ -1079,24 +1434,43 @@ private:
         bool const ready = lobby.ready(ownSide);
         bool const readyPending = ready != m_match->lobbyReadyRequested();
         bool const skillPending = m_match->lobbySkillPending();
+        bool const skinPending = m_match->swordSkinPending();
         bool const mapPending = m_match->mapChangePending();
         bool const verified = m_match->hasLoadedMap() && !mapPending && m_mapError.empty();
-        m_readyButton->setEnabled(!readyPending && (ready || (verified && !skillPending)));
-        bool const canSelect = m_match->canSelectLobbySkill();
-        m_skillButton->setEnabled(canSelect);
-        m_skillSprite->setColor(canSelect ? ccColor3B{255, 255, 255} : ccColor3B{155, 155, 155});
+        m_readyButton->setEnabled(!readyPending && (ready || (verified && !skillPending && !skinPending)));
+        auto const setChoiceEnabled = [](ChoiceRow const& row, bool enabled) {
+            for (std::size_t index = 0; index < row.arrows.size(); ++index) {
+                row.arrows[index]->setEnabled(enabled);
+                row.arrowArt[index]->setOpacity(enabled ? 255 : 100);
+            }
+        };
+        auto const& local = m_seats[static_cast<unsigned>(ownSide)];
+        setChoiceEnabled(local.skill, m_match->canSelectLobbySkill());
+        setChoiceEnabled(local.skin, m_match->canSelectSwordSkin());
         if (m_maps) m_maps->setEnabled(!mapPending);
         m_mapName->setString(arenaMapName(m_match->selectedMap()));
         m_mapName->limitLabelWidth(126.f, 0.36f, 0.16f);
         m_status->setString(mapPending ? "Changing map..." : !m_mapError.empty() ? m_mapError.c_str() :
             !verified ? "Loading bundled arena..." :
-            skillPending ? "Updating skill..." : readyPending ? "Updating ready status..." : "");
+            skinPending ? "Updating sword skin..." : skillPending ? "Updating skill..." :
+            readyPending ? "Updating ready status..." : "");
         m_status->limitLabelWidth(310.f, 0.30f, 0.14f);
     }
 
-    void update(float) override {
+    void update(float dt) override {
         m_match->tick();
         auto const phase = m_match->phase();
+        if ((phase == RoomPhase::Waiting || phase == RoomPhase::Loading) && !m_match->swordSkinPending()) {
+            auto const skin = m_match->lobby().swordSkin(m_match->side());
+            if (skin != m_savedSwordSkin) {
+                m_savedSwordSkin = skin;
+                auto* mod = Mod::get();
+                mod->setSavedValue(SwordSkinSaveKey, static_cast<std::uint32_t>(skin));
+                if (auto result = mod->saveData(); !result) {
+                    log::warn("BattleDash could not save the sword skin: {}", result.unwrapErr());
+                }
+            }
+        }
         if (isRoomError(phase)) {
             returnToBrowser(phase == RoomPhase::Closed ? "Room closed." : roomError(phase));
         } else if (phase == RoomPhase::Loading) {
@@ -1113,7 +1487,7 @@ private:
             }
         } else {
             updateMap();
-            refresh();
+            refresh(dt);
         }
     }
 
@@ -1137,13 +1511,13 @@ private:
     std::array<SeatView, 2> m_seats;
     ArenaMapId m_seenMap = ArenaMapId::None;
     std::string m_mapError;
+    CCNode* m_content = nullptr;
     CCLabelBMFont* m_waiting = nullptr;
     CCLabelBMFont* m_status = nullptr;
     CCLabelBMFont* m_mapName = nullptr;
-    ButtonSprite* m_skillSprite = nullptr;
-    CCMenuItemSpriteExtra* m_skillButton = nullptr;
-    CCMenuItemSpriteExtra* m_readyButton = nullptr;
-    CCMenuItemSpriteExtra* m_maps = nullptr;
+    Button* m_readyButton = nullptr;
+    Button* m_maps = nullptr;
+    SwordSkin m_savedSwordSkin = savedSwordSkin();
 };
 
 class ArenaPopup final : public Popup {
@@ -1289,7 +1663,7 @@ private:
     void connect(RoomRole role, std::string const& ip, std::uint64_t room = 0) {
         auto session = std::make_shared<MatchClient>();
         bool const ownsRelay = role == RoomRole::Host;
-        if (!session->open(ip, m_port, role, ArenaVersion, room, ownsRelay)) {
+        if (!session->open(ip, m_port, role, ArenaVersion, room, ownsRelay, savedSwordSkin())) {
             if (ownsRelay) stopEmbeddedRelay();
             setBusy(false);
             m_status->setString("Enter a valid IPv4 and UDP port.");
@@ -1781,6 +2155,7 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
             if (std::abs(position.x - portal.entrance.x) > 13.f ||
                 std::abs(position.y - portal.entrance.y) > 24.f) continue;
             movePlayerTo(portal.exit);
+            fields->localSword.clearEffects();
             m_player1->m_yVelocity = 0.0;
             fields->grounded = false;
             return;
@@ -1913,6 +2288,7 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
     void restoreAtSpawn() {
         m_fields->defeated = false;
         m_fields->environmentDeath = false;
+        m_fields->localSword.clearEffects();
         resetDoubleJump();
         if (!m_player1) return;
         m_player1->m_isDead = false;
@@ -1947,6 +2323,7 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         m_fields->round = number;
         m_fields->jump = m_fields->life = m_fields->peerLife = 0;
         m_fields->hitEffects.clear();
+        m_fields->remoteSword.clearEffects();
         m_fields->localHud.displayedHealth.reset();
         m_fields->remoteHud.displayedHealth.reset();
         restoreAtSpawn();
@@ -2071,10 +2448,15 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         fighters[static_cast<std::size_t>(otherSide)] = {fields->remote, peerLife, peerAppearance};
         if (roomError) fields->hitEffects.clear();
         else fields->hitEffects.update(match.hits(), fighters);
-        fields->localSword.update(m_player1, ownSide, match.frozen(true) ? 1.f : self.swingProgress(),
-            match.frozen(true) ? battledash::ArenaSkill::None : selfSkill);
-        fields->remoteSword.update(fields->remote, otherSide, match.frozen(false) ? 1.f : peer.swingProgress(),
-            match.frozen(false) ? battledash::ArenaSkill::None : peerSkill);
+        bool const showSwordEffects = playing || phase == RoomPhase::Countdown;
+        bool const selfFrozen = match.frozen(true);
+        bool const peerFrozen = match.frozen(false);
+        fields->localSword.update(m_player1, ownSide, selfFrozen ? 1.f : self.swingProgress(),
+            selfFrozen ? battledash::ArenaSkill::None : selfSkill, match.lobby().swordSkin(ownSide), dt,
+            showSwordEffects && !fields->defeated && m_player1 && !m_player1->m_isDead, playing && !selfFrozen);
+        fields->remoteSword.update(fields->remote, otherSide, peerFrozen ? 1.f : peer.swingProgress(),
+            peerFrozen ? battledash::ArenaSkill::None : peerSkill, match.lobby().swordSkin(otherSide), dt,
+            showSwordEffects && (phase == RoomPhase::Countdown || peer.health > 0), playing && !peerFrozen);
         fields->localShield.update(m_player1, self, playing, selfSkill == battledash::ArenaSkill::InvincibleShield);
         fields->remoteShield.update(fields->remote, peer, playing, peerSkill == battledash::ArenaSkill::InvincibleShield);
         for (auto const& hit : match.hits()) {
@@ -2126,8 +2508,9 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         }
 
         auto const current = remote->getPosition();
-        bool const snap = created || respawned || !remote->isVisible() ||
-            std::hypot(avatar.x - current.x, avatar.y - current.y) > battledash::PortalSnapDistance;
+        bool const teleported = std::hypot(avatar.x - current.x, avatar.y - current.y) > battledash::PortalSnapDistance;
+        if (respawned || teleported) fields->remoteSword.clearEffects();
+        bool const snap = created || respawned || !remote->isVisible() || teleported;
         auto const blend = snap ? 1.f : 1.f - std::exp(-18.f * std::clamp(dt, 0.f, 0.1f));
         remote->setPosition({current.x + (avatar.x - current.x) * blend, current.y + (avatar.y - current.y) * blend});
         auto const angle = remote->getRotation();

@@ -30,6 +30,10 @@ const shieldPacketSize = networkPacketSize + 16;
 const shieldOffset = networkPacketSize;
 const mapPacketSize = shieldPacketSize + 8;
 const equippedSkillPacketSize = mapPacketSize + 80;
+// Protocol 26 appends the requested skin (and a reserved word), or the two confirmed skins in seat order.
+const swordSkinPacketSize = equippedSkillPacketSize + 8;
+const swordSkinOffset = equippedSkillPacketSize;
+const lastSwordSkin = 5;
 const castOffset = mapPacketSize + 32;
 const castSize = 24;
 const mapOffset = shieldPacketSize;
@@ -48,6 +52,9 @@ const expandedSkillArenaVersion = 22;
 const nativeMiniArenaVersion = 23;
 const readyRoomArenaVersion = 24;
 const equippedSkillArenaVersion = 25;
+const swordSkinArenaVersion = 26;
+const persistentLaserArenaVersion = 27;
+const arena91Version = 28;
 const floorSpikeArenaVersion = 11;
 const mapsArenaVersion = 12;
 const killScoreArenaVersion = 13;
@@ -78,15 +85,16 @@ const phase = { waiting: 1, loading: 2, countdown: 3, playing: 4, noRoom: 5, ful
 const invisible = Buffer.alloc(packetSize - avatarOffset);
 invisible.writeUInt32LE(1, 12);
 // IDs match ArenaMapId in MatchClient.hpp. These are world coordinates from the packaged maps.
-export const bundledArenaSpawns = [undefined, [[270, 315], [1200, 315]], [[1695, 465], [2685, 495]]];
+export const bundledArenaSpawns = [undefined, [[270, 315], [1200, 315]], [[1695, 465], [2685, 495]],
+    [[4425, 285], [5295, 285]]];
 
 function newCombat(version, mapId = 0) {
     const hasDefaultSpike = mapId === 0 &&
         [floorSpikeArenaVersion, mapsArenaVersion, killScoreArenaVersion, bundledArenaVersion,
             nativeCollisionArenaVersion, doubleJumpArenaVersion, retiredMapArenaVersion, arena67Version,
             randomSkillArenaVersion, expandedSkillArenaVersion, nativeMiniArenaVersion, readyRoomArenaVersion,
-            equippedSkillArenaVersion].includes(version);
-    return createCombat(hasDefaultSpike, bundledArenaSpawns[mapId]);
+            equippedSkillArenaVersion, swordSkinArenaVersion, persistentLaserArenaVersion, arena91Version].includes(version);
+    return createCombat(hasDefaultSpike, bundledArenaSpawns[mapId], version >= persistentLaserArenaVersion);
 }
 
 function inLobby(room) {
@@ -226,7 +234,8 @@ export function createArenaRoom(socket, isNewer,
             socket.send(response, sender.port, sender.address, () => {});
             return true;
         }
-        const withEquippedSkills = packet.length === equippedSkillPacketSize;
+        const withSwordSkins = packet.length === swordSkinPacketSize;
+        const withEquippedSkills = withSwordSkins || packet.length === equippedSkillPacketSize;
         const withMap = withEquippedSkills || packet.length === mapPacketSize;
         const withShield = withMap || packet.length === shieldPacketSize;
         const withNetwork = withShield || packet.length === networkPacketSize;
@@ -244,6 +253,7 @@ export function createArenaRoom(socket, isNewer,
         const knownRoom = packet.readBigUInt64LE(16);
         const version = packet.readUInt32LE(24);
         if (withEquippedSkills !== (version >= equippedSkillArenaVersion)) return true;
+        if (withSwordSkins !== (version >= swordSkinArenaVersion)) return true;
         const withSkills = withMap && version >= randomSkillArenaVersion;
         const withLobbySkills = withMap && version >= readyRoomArenaVersion;
         const role = packet.readUInt32LE(28);
@@ -323,6 +333,10 @@ export function createArenaRoom(socket, isNewer,
                 response.writeUInt32LE(match.lobby.epoch, lobbyAckEpochOffset);
                 response.writeUInt32LE(guest ? 3 : 1, lobbyPresenceOffset);
                 response.writeUInt32LE((host.lobbyReady ? 1 : 0) | (guest?.lobbyReady ? 2 : 0), lobbyReadyOffset);
+                if (withSwordSkins) {
+                    response.writeUInt32LE(host.swordSkin, swordSkinOffset);
+                    response.writeUInt32LE(guest?.swordSkin ?? 0, swordSkinOffset + 4);
+                }
                 if (withLobbySkills && status === phase.waiting) {
                     response.writeUInt32LE(match.players[side].lobbySkill, selfSkillOffset);
                     response.writeUInt32LE(match.players[1 - side]?.lobbySkill ?? 0, peerSkillOffset);
@@ -381,7 +395,7 @@ export function createArenaRoom(socket, isNewer,
 
         const member = previous ?? {
             session, endpoint, address: sender.address, loaded: false, lobbyReady: false, avatar: invisible, hitAck: 0,
-            glow: 0, deathEffect: 0, lobbySkill: 0,
+            glow: 0, deathEffect: 0, lobbySkill: 0, swordSkin: 0,
         };
         member.sequence = sequence;
         member.lastSeen = now;
@@ -399,7 +413,8 @@ export function createArenaRoom(socket, isNewer,
             }
             if (knownRoom === room.id && packet.readUInt32LE(lobbyEpochOffset) === room.lobby.epoch) {
                 const selection = withMap ? packet.readUInt32LE(mapSelectionOffset) : room.mapId;
-                const mapCount = room.version >= arena67Version ? bundledArenaSpawns.length : 2;
+        const mapCount = room.version >= arena91Version ? bundledArenaSpawns.length :
+            room.version >= arena67Version ? bundledArenaSpawns.length - 1 : 2;
                 if (side === 0 && selection < mapCount && selection !== room.mapId) {
                     room.mapId = selection;
                     room.lobby.epoch = (room.lobby.epoch + 1) >>> 0 || 1;
@@ -408,9 +423,15 @@ export function createArenaRoom(socket, isNewer,
                 } else {
                     const mapMatches = !withMap || packet.readUInt32LE(mapOffset) === room.mapId;
                     const skill = withLobbySkills ? packet.readUInt32LE(lobbySkillOffset) : 0;
-                    if (skill <= (withEquippedSkills ? equippedSkill.freezeFireball : lastLobbySkill)) {
-                        if (!member.lobbyReady && !wantsReady) member.lobbySkill = skill;
-                        if (!wantsReady || skill === member.lobbySkill) member.lobbyReady = wantsReady === 1 && mapMatches;
+                    const skin = withSwordSkins ? packet.readUInt32LE(swordSkinOffset) : 0;
+                    if (skill <= (withEquippedSkills ? equippedSkill.freezeFireball : lastLobbySkill) && skin <= lastSwordSkin) {
+                        if (!member.lobbyReady && !wantsReady) {
+                            member.lobbySkill = skill;
+                            if (mapMatches) member.swordSkin = skin;
+                        }
+                        if (!wantsReady || (skill === member.lobbySkill && skin === member.swordSkin)) {
+                            member.lobbyReady = wantsReady === 1 && mapMatches;
+                        }
                     }
                 }
             }

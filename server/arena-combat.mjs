@@ -17,6 +17,8 @@ const freezeDurationMs = 3000;
 const fireballRange = 150;
 const fireballSpeed = 0.45;
 const homingSpeed = 0.42;
+const persistentLaserDurationMs = 3000;
+const laserHalfWidth = 6;
 const castDurations = [0, fireballRange / fireballSpeed, 180, 3000, fireballRange / fireballSpeed];
 const skillDurationMs = 10_000;
 const skillDurations = new Map([
@@ -34,9 +36,9 @@ const spikeCooldownMs = 850;
 // A portal crosses the arena between snapshots. There is no intermediate path to sweep.
 const teleportDistance = 150;
 
-export function createCombat(hasFloorSpike = false, spawns = defaultSpawns) {
+export function createCombat(hasFloorSpike = false, spawns = defaultSpawns, persistentLaser = false) {
     return {
-        hasFloorSpike, updatedAt: null, skillDrawAt: null,
+        hasFloorSpike, persistentLaser, updatedAt: null, skillDrawAt: null,
         fighters: spawns.map(([spawnX, spawnY], side) => ({
             spawnX, spawnY,
             side, hp: maxHealth, life: 0, confirmedLife: false,
@@ -121,6 +123,9 @@ export function castCooldownRemaining(fighter, now) {
 
 export function visibleCast(fighter, now) {
     const cast = fighter.cast;
+    if (cast?.persistentLaser) {
+        return !cast.contacted && now < cast.at + persistentLaserDurationMs ? cast : null;
+    }
     return cast && now < cast.at + castDurations[cast.kind] &&
         !(cast.kind === equippedSkill.homingSpike && cast.contacted) ? cast : null;
 }
@@ -268,8 +273,67 @@ function abilityContact(cast, target, impact, at, distance) {
     return null;
 }
 
+function beamEntry(start, end, radius) {
+    if (Math.abs(start) <= radius) return 0;
+    const edge = Math.sign(start) * radius;
+    if (Math.sign(start) * (end - edge) > 0) return Infinity;
+    return (start - edge) / (start - end);
+}
+
+function persistentLaserContact(cast, target, now) {
+    const expiresAt = cast.at + persistentLaserDurationMs;
+    if (!target.hp || !target.confirmedLife || now >= expiresAt + maxSweepIntervalMs) return null;
+    const current = poseAt(target, now, now, now);
+    if (!current) return null;
+
+    const { pose, previousPose } = target;
+    // Sweep only fresh movement samples. A teleport starts at the destination.
+    const sweep = now > cast.at && !frozenAt(target, now) && pose.at === now && !pose.teleported &&
+        previousPose && previousPose.at < now && now - previousPose.at <= maxSweepIntervalMs &&
+        (pose.x !== previousPose.x || pose.y !== previousPose.y);
+    const first = sweep ? Math.max(cast.at, previousPose.at) : now;
+    if (first >= expiresAt) return null;
+    const last = Math.min(now, expiresAt);
+    const impactAt = at => sweep ? interpolatedPose(target, (at - previousPose.at) / (now - previousPose.at)) : current;
+    const rotation = current.rotation * degreesToRadians;
+    const axisProjection = Math.abs(Math.cos(rotation)) + Math.abs(Math.sin(rotation));
+    const boundaries = [first];
+    if (target.skill?.kind === arenaSkill.miniCube) {
+        for (const at of [target.skill.at, target.skill.until]) {
+            if (first < at && at <= last) boundaries.push(at);
+        }
+    }
+    boundaries.push(last);
+
+    for (let i = 1; i < boundaries.length; i++) {
+        const start = boundaries[i - 1];
+        const end = boundaries[i];
+        const from = impactAt(start);
+        const to = impactAt(end);
+        const size = skillAt(target, start) === arenaSkill.miniCube ? halfCube * miniCubeScale : halfCube;
+        const radius = size * axisProjection + laserHalfWidth;
+        const horizontal = beamEntry(from.y - cast.y, to.y - cast.y, radius);
+        const vertical = beamEntry(from.x - cast.x, to.x - cast.x, radius);
+        const entry = Math.min(horizontal, vertical);
+        if (!Number.isFinite(entry)) continue;
+        const at = start + (end - start) * entry;
+        if (at >= expiresAt || (i < boundaries.length - 1 && at === end)) continue;
+        const impact = impactAt(at);
+        const contact = horizontal <= vertical ? { x: impact.x, y: cast.y } : { x: cast.x, y: impact.y };
+        return { at, contact, impact, target, damage: 1, cast };
+    }
+    return null;
+}
+
 function advanceCast(cast, target, from, now, hits) {
-    if (!cast || cast.contacted || cast.kind === equippedSkill.laser) return;
+    if (!cast || cast.contacted) return;
+    if (cast.kind === equippedSkill.laser) {
+        if (cast.persistentLaser) {
+            const hit = persistentLaserContact(cast, target, now);
+            if (hit) hits.push(hit);
+        }
+        return;
+    }
     const homing = cast.kind === equippedSkill.homingSpike;
     if (!target.hp || cast.targetLife !== target.life) {
         if (homing) cast.contacted = true;
@@ -298,7 +362,7 @@ function advanceCast(cast, target, from, now, hits) {
     }
 }
 
-function launchCast(fighter, target, now, hits) {
+function launchCast(fighter, target, now, hits, persistentLaser) {
     const id = fighter.pendingCast;
     fighter.pendingCast = 0;
     if (!id || !fighter.hp || !fighter.pose || frozenAt(fighter, now)) return;
@@ -307,9 +371,11 @@ function launchCast(fighter, target, now, hits) {
     const impact = target.hp ? poseAt(target, now, now, now) : null;
     const cast = fighter.cast = {
         id, kind: fighter.equipped, x, y, at: now, updatedAt: now, targetLife: target.life, contacted: false,
+        persistentLaser: persistentLaser && fighter.equipped === equippedSkill.laser,
         heading: impact ? Math.atan2(impact.y - y, impact.x - x) : fighter.side * Math.PI,
     };
-    const hit = impact && abilityContact(cast, target, impact, now, 0);
+    const hit = cast.persistentLaser ? persistentLaserContact(cast, target, now) :
+        impact && abilityContact(cast, target, impact, now, 0);
     if (hit) hits.push(hit);
 }
 
@@ -429,8 +495,8 @@ export function advanceCombat(combat, now, onHit) {
     };
     hits.sort((a, b) => a.at - b.at).forEach(resolveHit);
     hits.length = 0;
-    launchCast(left, right, now, hits);
-    launchCast(right, left, now, hits);
+    launchCast(left, right, now, hits, combat.persistentLaser);
+    launchCast(right, left, now, hits, combat.persistentLaser);
     hits.forEach(resolveHit);
     if (healPending) applyHeals();
     for (const fighter of combat.fighters) {
