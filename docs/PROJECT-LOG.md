@@ -404,3 +404,4 @@ BattleDash `v0.15.0` 面向 Windows x64、Geometry Dash `2.2091` 和 Geode `6.1.
 - 新增 `docs/DEVELOPMENT-WORKFLOW.md` 并从 `AGENTS.md`、`README.md` 引用。流程沿用项目的回归、Windows Release 构建、包校验和本机隔离双开步骤，游戏内验收由开发者操作并确认。`.github/workflows/ci.yml` 在推送和 Pull Request 时运行同一套 Node.js 回归。
 - 本地 Node.js 24.18.0 回归 72 项通过，`git diff --check` 通过。Windows Release 构建成功，核对包内清单、DLL、13 份资源及中继脚本，构建包和两端安装包的 SHA-256 均为 `53ab1c2d1004e2dba905479b0435dc1fc3b33b8b75f19973e80eb0190cfb03ad`。
 - 先后启动隔离房主和客机，启动日志 `Geode 2026-12-09 23.39.08.log` 和 `Geode 2026-12-09 23.39.10.log` 确认两端加载 v0.28.2。两个窗口留给开发者，建房、加入、选图、准备、开局及游戏内功能仍待开发者操作验收。
+- 首次 GitHub CI 暴露两个地图测试的环境依赖。`tools/arena-91.test.mjs` 改用仓库内的编辑器导出和随包资源，设置 `BATTLEDASH_ARENA_91_SOURCE` 时可额外从原图重新生成并核对。`tools/community-arena.test.mjs` 改为比较解压后的元数据和地图数据，同时校验交付文件的原生 Base64URL 填充。普通本地回归 72 项通过并跳过原图复核，提供原图后 73 项全部通过。

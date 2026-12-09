@@ -13,7 +13,7 @@ node --test 'server/*.test.mjs' 'tools/*.test.mjs'
 git diff --check
 ```
 
-测试或差异检查失败时，修复并重新运行，全部通过后再构建交付。GitHub 的 [BattleDash CI](../.github/workflows/ci.yml) 在推送和 Pull Request 时运行同一套 Node.js 回归。
+测试或差异检查失败时，修复并重新运行，全部通过后再构建交付。GitHub 的 [BattleDash CI](../.github/workflows/ci.yml) 在推送和 Pull Request 时运行同一套 Node.js 回归。Arena 91 的常规回归读取仓库内的地图。修改该地图的生成逻辑时，在本地将 `BATTLEDASH_ARENA_91_SOURCE` 设为原始 `arena 91.gdlvl` 的路径，复跑同一命令以验证从原图重新生成的结果。
 
 ## 3. 构建并部署到本机隔离实例
 

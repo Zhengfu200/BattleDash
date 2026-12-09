@@ -23,10 +23,14 @@ test('pack preserves native padding for all three compressed-length remainders',
 test('delivered map is reproducible and passes all arena checks', () => {
     const delivered = readFileSync(new URL('../maps/grand-arena/BD-Grand-Arena-v1.gdlvl', import.meta.url));
     const bundled = readFileSync(new URL('../maps/grand-arena/BD-Grand-Arena-v1.transfer.json', import.meta.url));
-    assert.equal(delivered.toString(), arena.gdlvl);
-    assert.equal(decodeLevel(delivered).raw, arena.raw);
+    const exported = decodeLevel(delivered);
+    const rebuilt = decodeLevel(Buffer.from(arena.gdlvl));
+    // Gzip bytes vary by platform. Compare the metadata and the decoded level.
+    assert.equal(exported.xml.replace(exported.source, ''), rebuilt.xml.replace(rebuilt.source, ''));
+    assert.equal(exported.raw, arena.raw);
     assert.deepEqual(JSON.parse(bundled), arena.transfer);
     assert.equal(validateArena(arena).length, 12);
+    assert.equal(validateArena({ ...arena, gdlvl: delivered.toString(), source: exported.source }).length, 12);
 });
 
 test('regression: Node can read the unpadded outer layer, but validation rejects it', () => {
