@@ -392,3 +392,9 @@ BattleDash `v0.15.0` 面向 Windows x64、Geometry Dash `2.2091` 和 Geode `6.1.
 - 相关文件：`tools/arena-91.mjs`、`tools/arena-91.test.mjs`、`maps/arena-91/README.md`、`maps/arena-91/BD-Arena-91.gdlvl`、`maps/arena-91/BD-Arena-91.level.txt`、`maps/arena-91/BD-Arena-91.transfer.json`、上述客户端/中继文件、`CMakeLists.txt`、`mod.json`。
 - 验证：五套 Node.js 回归共 72 项全部通过，覆盖地图对象保留、Dash Orb 属性、重生点支撑及空隙、客户端包数据与中继坐标一致；`git diff --check` 通过。Windows Release 构建和 Geode 打包成功，包内已包含地图资源。构建包 SHA-256 为 `9197ef0382f323060ea16f73b0a33a0862d49cbe0f5956a64d5de801ef4452fd`。房主和客机隔离实例包与构建包相同。双开窗口均响应，启动日志 `.tools/game-v6192-death-Host/geode/logs/Geode 2026-12-09 21.33.03.log` 与 `.tools/game-v6192-death-Guest/geode/logs/Geode 2026-12-09 21.34.25.log` 确认加载 v0.28.2。
 - 待用户实机验收：在准备页选择 **BD Arena 91**；验证左右重生；操作原版 Dash、Pad、Orb 和聚能机关；检查机关触发后的对战表现、受击复活、双端地图一致性和完整对局。启动日志仅证明模组加载，不代表地图和机关已实机验收。
+
+## 2026-12-09｜GitHub 发布 v0.28.2
+
+- 将协议 28、BD Arena 91、五款宝剑皮肤和四向持续激光更新推送到 `Zhengfu200/BattleDash` 的 `main`。代码发布提交为 `d0e6592`，注释标签为 `v0.28.2`。
+- GitHub Release 已发布：[BattleDash v0.28.2](https://github.com/Zhengfu200/BattleDash/releases/tag/v0.28.2)。附件 `battledash.multiplayer.geode` 大小 35,870,776 字节，GitHub Release API 的 SHA-256 为 `9197ef0382f323060ea16f73b0a33a0862d49cbe0f5956a64d5de801ef4452fd`，与本机构建包一致。Release 最新版本指向 v0.28.2。
+- 发布前五套 Node.js 回归共 72 项通过，构建包清单包含 v0.28.2 和 `BD-Arena-91.transfer.json`。README 与联机说明均已更新到 v0.28.2。Arena 91 的游戏内机关和完整对局仍待用户实机验收。
