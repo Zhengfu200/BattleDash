@@ -28,4 +28,18 @@ struct EquippedCastView {
     void update(EquippedCast const& cast, float age, float delta);
 };
 
+struct JetpackEffects {
+    cocos2d::CCDrawNode* particles = nullptr;
+    std::array<cocos2d::CCNode*, JetpackShotSlots> projectiles{};
+    struct Transformation {
+        cocos2d::CCPoint origin{};
+        float remaining = 0.f;
+    };
+    std::array<Transformation, 2> transformations{};
+
+    void init(cocos2d::CCNode* parent, int z);
+    void transform(bool local, cocos2d::CCPoint position);
+    void update(std::array<JetpackShot, JetpackShotSlots> const& shots, float age, float dt);
+};
+
 } // namespace battledash

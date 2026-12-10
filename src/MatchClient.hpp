@@ -56,6 +56,25 @@ struct CubeAppearance {
     bool operator==(CubeAppearance const&) const = default;
 };
 
+struct JetpackAppearance {
+    std::uint32_t cubeIcon = 0;
+    std::uint32_t vehicleIcon = 0;
+    bool facingLeft = false;
+
+    static constexpr std::uint32_t IconMask = 0x3ff;
+    static constexpr std::uint32_t FacingLeft = 1u << 20;
+
+    constexpr std::uint32_t packed() const {
+        if (!cubeIcon || cubeIcon > 1000 || !vehicleIcon || vehicleIcon > 1000) return 0;
+        return cubeIcon | (vehicleIcon << 10) | (facingLeft ? FacingLeft : 0u);
+    }
+
+    static constexpr JetpackAppearance unpack(std::uint32_t word) {
+        JetpackAppearance const appearance{word & IconMask, (word >> 10) & IconMask, (word & FacingLeft) != 0};
+        return appearance.packed() == word ? appearance : JetpackAppearance{};
+    }
+};
+
 struct AvatarState {
     float x = 0;
     float y = 0;
@@ -67,6 +86,11 @@ struct AvatarState {
 
     static constexpr std::uint32_t Visible = 1;
     static constexpr std::uint32_t Inverted = 2;
+};
+
+struct RemoteAvatarPose {
+    AvatarState avatar;
+    JetpackAppearance jetpackAppearance;
 };
 
 inline constexpr std::uint32_t MaxHealth = 4;
@@ -86,6 +110,16 @@ inline constexpr std::uint32_t MobilitySkillsVersion = 32;
 inline constexpr std::uint32_t BombArenaVersion = 33;
 inline constexpr std::uint32_t TimedCombatArenaVersion = 34;
 inline constexpr std::uint32_t SnapshotArenaVersion = 35;
+inline constexpr std::uint32_t JetpackArenaVersion = 36;
+inline constexpr std::uint32_t RapidFireArenaVersion = 37;
+inline constexpr std::uint32_t JetpackDurationMs = 20000;
+inline constexpr std::uint32_t JetpackShotCooldownMs = 200;
+inline constexpr std::uint32_t JetpackShotFlightMs = 2000;
+inline constexpr std::uint32_t JetpackShotImpactMs = 350;
+inline constexpr float JetpackShotSpeed = 900.f;
+inline constexpr std::size_t JetpackShotSlots = 24;
+static_assert(JetpackShotSlots >= 2 * ((JetpackShotFlightMs + JetpackShotImpactMs + JetpackShotCooldownMs - 1)
+    / JetpackShotCooldownMs));
 inline constexpr std::uint32_t CastCooldownMs = 5000;
 inline constexpr std::uint32_t FreezeDurationMs = 3000;
 inline constexpr float FireballSpeed = 450.f;
@@ -105,6 +139,15 @@ struct EquippedCast {
     float y = 0.f;
     float heading = 0.f;
     std::uint32_t ageMs = 0;
+};
+
+struct JetpackShot {
+    std::uint32_t id = 0;
+    std::uint32_t impact = 0;
+    float x = 0.f;
+    float y = 0.f;
+    float heading = 0.f;
+    std::uint32_t remainingMs = 0;
 };
 inline constexpr std::uint32_t SkillRefreshMs = 20000;
 inline constexpr std::uint32_t SkillDurationMs = 10000;
@@ -128,9 +171,12 @@ struct FighterState {
     std::chrono::steady_clock::time_point swingEnd{};
     std::chrono::steady_clock::time_point shieldEnd{};
     SkillState skill;
+    std::chrono::steady_clock::time_point jetpackEnd{};
 
     float swingProgress() const;
     float shieldSecondsLeft() const;
+    bool jetpack() const { return jetpackEnd != std::chrono::steady_clock::time_point{}; }
+    int jetpackSecondsLeft() const;
 };
 
 struct ArenaScore {
@@ -177,7 +223,7 @@ public:
         std::uint64_t room = 0, bool ownsRelay = false, SwordSkin swordSkin = SwordSkin::Default);
     void tick(std::uint32_t readyRound = 0, AvatarState local = {}, std::uint32_t jump = 0, std::uint32_t life = 0,
         std::uint32_t glow = 0, std::uint32_t deathEffect = 0, bool environmentDeath = false,
-        std::uint32_t poseGeneration = 0);
+        std::uint32_t poseGeneration = 0, JetpackAppearance jetpackAppearance = {});
     void setLobbyReady(bool ready);
     void setLobbyAppearance(CubeAppearance appearance) { m_lobbyAppearance = appearance; }
     void selectLobbySkill(LobbySkill skill);
@@ -193,6 +239,12 @@ public:
     void requestMap(ArenaMapId map);
     void requestShield();
     void requestCast();
+    void requestJetpack();
+    void requestJetpackShot(float heading);
+    void setJetpackTrigger(bool held, float heading = 0.f);
+    bool jetpackReady() const { return m_jetpackSwordDeaths == 3; }
+    auto const& jetpackShots() const { return m_jetpackShots; }
+    float jetpackSnapshotAge() const;
     void cancelPendingCast() { m_pendingCast = 0; }
     LobbySkill equippedSkill() const { return m_requestedLobbySkill; }
     float castCooldownSeconds() const;
@@ -213,8 +265,9 @@ public:
     LobbyState const& lobby() const;
     bool lobbyReadyRequested() const;
     AvatarState const& peer() const;
-    AvatarState renderedPeer() const;
+    RemoteAvatarPose renderedPeer() const;
     CubeAppearance peerAppearance() const;
+    JetpackAppearance const& peerJetpackAppearance() const { return m_peerJetpackAppearance; }
     FighterState const& selfFighter() const;
     FighterState const& peerFighter() const;
     ArenaScore score() const;
@@ -232,7 +285,7 @@ private:
     };
     struct RemoteSnapshot {
         Clock::time_point at;
-        AvatarState avatar;
+        RemoteAvatarPose pose;
     };
 
     void sendDeparture(bool timedOut);
@@ -266,6 +319,7 @@ private:
     bool m_lobbyReadyRequested = false;
     AvatarState m_peer;
     std::uint32_t m_peerGlow = 0;
+    JetpackAppearance m_peerJetpackAppearance;
     FighterState m_selfFighter;
     FighterState m_peerFighter;
     ArenaScore m_score;
@@ -286,6 +340,19 @@ private:
     std::array<EquippedCast, 2> m_casts{};
     AvatarState m_frozenPose;
     Clock::time_point m_skillRefreshAt{};
+    std::uint32_t m_jetpackSwordDeaths = 0;
+    std::uint32_t m_transformSequence = 0;
+    std::uint32_t m_pendingTransform = 0;
+    std::uint32_t m_fireSequence = 0;
+    std::uint32_t m_pendingFire = 0;
+    float m_fireHeading = 0.f;
+    float m_triggerHeading = 0.f;
+    bool m_fireHeld = false;
+    Clock::time_point m_transformExpires{};
+    Clock::time_point m_fireExpires{};
+    Clock::time_point m_fireReadyAt{};
+    Clock::time_point m_jetpackSampleAt{};
+    std::array<JetpackShot, JetpackShotSlots> m_jetpackShots{};
     std::uint32_t m_lastJump = 0;
     std::uint32_t m_lastLife = 0;
     std::array<SendStamp, 128> m_stamps{};

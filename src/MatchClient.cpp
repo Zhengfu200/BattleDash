@@ -38,6 +38,12 @@ float FighterState::shieldSecondsLeft() const {
     return std::clamp(remaining, 0.f, ShieldDurationMs / 1000.f);
 }
 
+int FighterState::jetpackSecondsLeft() const {
+    if (!jetpack()) return 0;
+    return std::clamp(static_cast<int>(std::ceil(
+        std::chrono::duration<float>(jetpackEnd - std::chrono::steady_clock::now()).count())), 1, 20);
+}
+
 MatchClient::~MatchClient() {
     close();
 }
@@ -67,6 +73,7 @@ bool MatchClient::open(std::string_view ipv4, std::uint16_t port, RoomRole role,
     m_requestedMap = ArenaMapId::None;
     m_lobbyReadyRequested = false;
     m_peer = {};
+    m_peerJetpackAppearance = {};
     m_peerSnapshots.clear();
     m_peerPoseGeneration = 0;
     m_lastServerTime = 0;
@@ -79,6 +86,10 @@ bool MatchClient::open(std::string_view ipv4, std::uint16_t port, RoomRole role,
     m_rematchRequested = false;
     m_shieldSequence = m_pendingShield = 0;
     m_castSequence = m_pendingCast = 0;
+    m_jetpackSwordDeaths = m_transformSequence = m_pendingTransform = m_fireSequence = m_pendingFire = 0;
+    m_fireHeld = false;
+    m_transformExpires = m_fireExpires = m_fireReadyAt = m_jetpackSampleAt = {};
+    m_jetpackShots = {};
     m_shieldRequestExpires = m_shieldReadyAt = m_skillRefreshAt = {};
     m_lastJump = m_lastLife = 0;
     m_lastReply = Clock::now();
@@ -97,7 +108,7 @@ bool MatchClient::open(std::string_view ipv4, std::uint16_t port, RoomRole role,
 
 void MatchClient::requestShield() {
     auto const now = Clock::now();
-    if (m_phase != RoomPhase::Playing || !m_selfFighter.health || m_pendingShield || frozen(true) ||
+    if (m_phase != RoomPhase::Playing || !m_selfFighter.health || m_selfFighter.jetpack() || m_pendingShield || frozen(true) ||
         now < m_shieldReadyAt || now - m_lastReply >= ShieldInputLifetime) return;
     if (++m_shieldSequence == 0) ++m_shieldSequence;
     m_pendingShield = m_shieldSequence;
@@ -110,12 +121,44 @@ void MatchClient::requestCast() {
     auto const& skill = m_selfFighter.skill;
     if (m_arenaVersion >= MobilitySkillsVersion && skill.kind == ArenaSkill::SuperSpeed && skill.secondsLeft() > 0.f) return;
     if (m_phase != RoomPhase::Playing || equippedSkill() == LobbySkill::None ||
-        !m_selfFighter.health || m_pendingCast || frozen(true) ||
+        !m_selfFighter.health || m_selfFighter.jetpack() || m_pendingCast || frozen(true) ||
         now < m_castReadyAt || now - m_lastReply >= CastInputLifetime) return;
     if (++m_castSequence == 0) ++m_castSequence;
     m_pendingCast = m_castSequence;
     m_castRequestExpires = now + CastInputLifetime;
     m_sendImmediately = true;
+}
+
+void MatchClient::requestJetpack() {
+    auto const now = Clock::now();
+    if (m_phase != RoomPhase::Playing || !m_selfFighter.health || m_selfFighter.jetpack() ||
+        !jetpackReady() || m_pendingTransform || frozen(true) || now - m_lastReply >= CastInputLifetime) return;
+    if (++m_transformSequence == 0) ++m_transformSequence;
+    m_pendingTransform = m_transformSequence;
+    m_transformExpires = now + CastInputLifetime;
+    m_sendImmediately = true;
+}
+
+void MatchClient::requestJetpackShot(float heading) {
+    auto const now = Clock::now();
+    if (m_phase != RoomPhase::Playing || !m_selfFighter.health || !m_selfFighter.jetpack() ||
+        m_pendingFire || frozen(true) || now < m_fireReadyAt || now - m_lastReply >= CastInputLifetime) return;
+    if (++m_fireSequence == 0) ++m_fireSequence;
+    m_fireHeading = heading;
+    m_pendingFire = m_fireSequence;
+    m_fireExpires = now + CastInputLifetime;
+    m_sendImmediately = true;
+}
+
+void MatchClient::setJetpackTrigger(bool held, float heading) {
+    if (m_arenaVersion < RapidFireArenaVersion) return;
+    if (m_fireHeld != held) m_sendImmediately = true;
+    m_fireHeld = held;
+    if (held) m_triggerHeading = heading;
+}
+
+float MatchClient::jetpackSnapshotAge() const {
+    return std::clamp(std::chrono::duration<float>(Clock::now() - m_jetpackSampleAt).count(), 0.f, 0.1f);
 }
 
 float MatchClient::castCooldownSeconds() const {
@@ -249,33 +292,38 @@ NetworkDiagnostics MatchClient::sampleDiagnostics() {
 LobbyState const& MatchClient::lobby() const { return m_lobby; }
 bool MatchClient::lobbyReadyRequested() const { return m_lobbyReadyRequested; }
 AvatarState const& MatchClient::peer() const { return m_peer; }
-AvatarState MatchClient::renderedPeer() const {
-    if (m_arenaVersion < SnapshotArenaVersion || m_peerSnapshots.empty()) return m_peer;
+RemoteAvatarPose MatchClient::renderedPeer() const {
+    if (m_arenaVersion < SnapshotArenaVersion || m_peerSnapshots.empty()) return {m_peer, m_peerJetpackAppearance};
     auto const target = Clock::now() - 33ms;
     auto upper = std::ranges::find_if(m_peerSnapshots, [target](RemoteSnapshot const& sample) {
-        return sample.at >= target;
+        return sample.at > target;
     });
-    if (upper == m_peerSnapshots.begin()) return upper->avatar;
+    if (upper == m_peerSnapshots.begin()) return upper->pose;
     if (upper != m_peerSnapshots.end()) {
-        auto const& after = upper->avatar;
-        auto const& before = std::prev(upper)->avatar;
-        float const fraction = std::chrono::duration<float>(target - std::prev(upper)->at).count() /
-            std::chrono::duration<float>(upper->at - std::prev(upper)->at).count();
-        auto result = before;
-        result.x = std::lerp(before.x, after.x, fraction);
-        result.y = std::lerp(before.y, after.y, fraction);
-        result.rotation = before.rotation + std::remainder(after.rotation - before.rotation, 360.f) * fraction;
+        auto const& after = *upper;
+        auto const& before = *std::prev(upper);
+        float const fraction = std::chrono::duration<float>(target - before.at).count() /
+            std::chrono::duration<float>(after.at - before.at).count();
+        auto result = before.pose;
+        auto const& nextAvatar = after.pose.avatar;
+        result.avatar.x = std::lerp(result.avatar.x, nextAvatar.x, fraction);
+        result.avatar.y = std::lerp(result.avatar.y, nextAvatar.y, fraction);
+        bool const sameJetpackOrientation = result.jetpackAppearance.facingLeft == after.pose.jetpackAppearance.facingLeft &&
+            ((result.avatar.flags ^ nextAvatar.flags) & AvatarState::Inverted) == 0;
+        if (!m_peerFighter.jetpack() || sameJetpackOrientation) {
+            result.avatar.rotation += std::remainder(nextAvatar.rotation - result.avatar.rotation, 360.f) * fraction;
+        }
         return result;
     }
-    auto result = m_peerSnapshots.back().avatar;
+    auto result = m_peerSnapshots.back().pose;
     if (m_peerSnapshots.size() < 2) return result;
     auto const& previous = m_peerSnapshots[m_peerSnapshots.size() - 2];
     auto const& latest = m_peerSnapshots.back();
     auto const elapsed = std::clamp(std::chrono::duration<float>(target - latest.at).count(), 0.f, 0.03f);
     auto const interval = std::chrono::duration<float>(latest.at - previous.at).count();
     if (interval > 0.f) {
-        result.x += (latest.avatar.x - previous.avatar.x) * elapsed / interval;
-        result.y += (latest.avatar.y - previous.avatar.y) * elapsed / interval;
+        result.avatar.x += (latest.pose.avatar.x - previous.pose.avatar.x) * elapsed / interval;
+        result.avatar.y += (latest.pose.avatar.y - previous.pose.avatar.y) * elapsed / interval;
     }
     return result;
 }

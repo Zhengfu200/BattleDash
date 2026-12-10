@@ -3,7 +3,7 @@
     "gd": { "win": "2.2091" },
     "id": "battledash.multiplayer",
     "name": "BattleDash",
-    "version": "v0.30.0",
+    "version": "v0.31.4",
     "developer": "BattleDash",
     "description": "Duel in two-player LAN matches on arenas included with BattleDash.",
     "resources": {

@@ -5,6 +5,9 @@
 #include <Geode/modify/CCKeyboardDispatcher.hpp>
 #include <Geode/modify/PlayerObject.hpp>
 #include <Geode/modify/PlayLayer.hpp>
+#include <Geode/utils/cocos.hpp>
+
+#include <Windows.h>
 
 #include "ArenaAppearance.hpp"
 #include "ArenaAvatarEffects.hpp"
@@ -29,6 +32,16 @@ namespace battledash {
 namespace {
 
 constexpr float MiniCubeScale = 0.6f;
+constexpr float JetpackRiderScale = 0.6f;
+CCPoint const JetpackRiderOffset{6.f, 4.f};
+
+bool rightButtonHeldInThisWindow() {
+    auto const window = GetForegroundWindow();
+    if (!window) return false;
+    DWORD owner = 0;
+    GetWindowThreadProcessId(window, &owner);
+    return owner == GetCurrentProcessId() && (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+}
 
 struct MiniCubeForm {
     void update(PlayerObject* player, bool mini) {
@@ -42,17 +55,17 @@ struct MiniCubeForm {
 // The global scheduler keeps the heartbeat alive when the PlayLayer is paused.
 class ArenaTicker final : public CCNode, public CCMouseDelegate {
 public:
-    ArenaTicker(std::function<void(float)> callback, std::function<void()> shield)
-        : m_callback(std::move(callback)), m_shield(std::move(shield)) {}
+    ArenaTicker(std::function<void(float)> callback, std::function<void()> secondaryAction)
+        : m_callback(std::move(callback)), m_secondaryAction(std::move(secondaryAction)) {}
     void update(float dt) override { m_callback(dt); }
     bool rightClick(float, float) override {
-        m_shield();
+        m_secondaryAction();
         return false;
     }
 
 private:
     std::function<void(float)> m_callback;
-    std::function<void()> m_shield;
+    std::function<void()> m_secondaryAction;
 };
 
 } // namespace
@@ -68,18 +81,26 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         Ref<battledash::ArenaTicker> ticker;
         Ref<battledash::ArenaResultPopup> result;
         Ref<SimplePlayer> remote;
+        Ref<SimplePlayer> remoteRider;
         battledash::CubeAppearance localAppearance;
         battledash::CubeAppearance remoteAppearance;
+        battledash::CubeAppearance remoteRiderAppearance;
         battledash::SwordView localSword;
         battledash::SwordView remoteSword;
         battledash::RainbowTrail localRainbow;
         battledash::RainbowTrail remoteRainbow;
         battledash::EdgePlayerIndicator peerIndicator;
         bool localInvisible = false;
+        bool localJetpack = false;
+        bool freeModeBeforeJetpack = false;
+        bool remoteJetpack = false;
         battledash::MiniCubeForm localMini;
         battledash::SkillHud skillHud;
         battledash::EquippedSkillHud equippedHud;
         std::array<battledash::EquippedCastView, 2> castViews;
+        battledash::JetpackEffects jetpackEffects;
+        CCDrawNode* jetpackAim = nullptr;
+        CCLabelBMFont* jetpackPrompt = nullptr;
         CCDrawNode* freezeEffects = nullptr;
         bool pinnedByFreeze = false;
         CCDrawNode* localTeamMarker = nullptr;
@@ -144,6 +165,7 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
                     addChild(m_fields->remoteTeamMarker, 98);
                     m_fields->hitEffects.init(parent, m_player1->getZOrder() + 4);
                     for (auto& castView : m_fields->castViews) castView.init(parent, m_player1->getZOrder() + 3);
+                    m_fields->jetpackEffects.init(parent, m_player1->getZOrder() + 4);
                     m_fields->freezeEffects = CCDrawNode::create();
                     parent->addChild(m_fields->freezeEffects, m_player1->getZOrder() + 4);
                 }
@@ -162,6 +184,22 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
             status->setPosition({size.width * 0.5f, size.height - 43.f});
             addChild(status, 100);
             m_fields->status = status;
+            auto* aim = CCDrawNode::create();
+            cocos2d::ccColor4F const gold{1.f, 0.86f, 0.47f, 0.95f};
+            aim->drawCircle({}, 7.f, {0.f, 0.f, 0.f, 0.14f}, 0.85f, gold, 28);
+            aim->drawSegment({-11.f, 0.f}, {-5.f, 0.f}, 0.75f, gold);
+            aim->drawSegment({5.f, 0.f}, {11.f, 0.f}, 0.75f, gold);
+            aim->drawSegment({0.f, -11.f}, {0.f, -5.f}, 0.75f, gold);
+            aim->drawSegment({0.f, 5.f}, {0.f, 11.f}, 0.75f, gold);
+            aim->setVisible(false);
+            addChild(aim, 101);
+            m_fields->jetpackAim = aim;
+            auto* prompt = CCLabelBMFont::create("Press X to transform", "bigFont.fnt");
+            prompt->setColor({255, 213, 104});
+            prompt->setScale(0.43f);
+            prompt->setVisible(false);
+            addChild(prompt, 100);
+            m_fields->jetpackPrompt = prompt;
         }
         return true;
     }
@@ -170,8 +208,12 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         PlayLayer::onEnterTransitionDidFinish();
         if (m_fields->match && !m_fields->ticker) {
             auto* ticker = new battledash::ArenaTicker([this](float dt) { updateMatch(dt); }, [this] {
-                if (!m_isPaused && m_fields->ready && !m_fields->defeated && m_player1 && !m_player1->m_isDead) {
-                    m_fields->match->requestShield();
+                if (m_isPaused || !m_fields->ready || m_fields->defeated || !m_player1 || m_player1->m_isDead) return;
+                auto& match = *m_fields->match;
+                if (!match.selfFighter().jetpack()) {
+                    match.requestShield();
+                } else if (auto const heading = jetpackAimHeading()) {
+                    match.requestJetpackShot(*heading);
                 }
             });
             ticker->autorelease();
@@ -260,7 +302,7 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
             return;
         }
         if (m_player1 && !pinFrozenPlayer()) {
-            observeJump();
+            if (!m_fields->localJetpack) observeJump();
             if (!m_fields->bundledMap) updatePortals();
         }
         if (m_fields->bundledMap) return;
@@ -317,6 +359,15 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         m_player1->setLastPosition(position);
     }
 
+    std::optional<float> jetpackAimHeading() {
+        auto* parent = m_player1 ? m_player1->getParent() : nullptr;
+        if (!parent) return std::nullopt;
+        auto const aim = parent->convertToNodeSpace(geode::cocos::getMousePos());
+        auto const delta = aim - m_player1->getPosition();
+        if (std::hypot(delta.x, delta.y) <= 0.1f) return std::nullopt;
+        return std::atan2(delta.y, delta.x);
+    }
+
     bool pinFrozenPlayer() {
         auto* fields = m_fields.self();
         bool const frozen = fields->match && fields->match->frozen(true) && !fields->defeated &&
@@ -354,7 +405,7 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
 
     void onFreshJumpPress() {
         auto* fields = m_fields.self();
-        if (m_isPaused || fields->defeated || m_player1->m_isDead || !fields->match->canPlay()) return;
+        if (m_isPaused || fields->defeated || fields->localJetpack || m_player1->m_isDead || !fields->match->canPlay()) return;
         if (m_player1->m_isOnGround && !fields->groundPressSeen) {
             fields->canDoubleJump = false;
             fields->grounded = fields->groundPressSeen = true;
@@ -420,6 +471,30 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         }
     }
 
+    void setLocalJetpack(bool active) {
+        auto* fields = m_fields.self();
+        if (!m_player1 || fields->localJetpack == active) return;
+        auto const position = m_player1->getPosition();
+        fields->localJetpack = active;
+        resetDoubleJump();
+        fields->localSword.clearEffects();
+        m_player1->m_jumpBuffered = false;
+        if (active) {
+            // Ship collision uses portal flight bounds unless free mode is enabled.
+            fields->freeModeBeforeJetpack = m_gameState.m_isFreeMode;
+            m_gameState.m_isFreeMode = true;
+        }
+        m_player1->switchedToMode(active ? GameObjectType::ShipPortal : GameObjectType::CubePortal);
+        m_player1->toggleFlyMode(active, true);
+        movePlayerTo(position);
+        if (active) {
+            fields->jetpackEffects.transform(true, position);
+        } else {
+            m_gameState.m_isFreeMode = fields->freeModeBeforeJetpack;
+            m_player1->m_yVelocity = 0.0;
+        }
+    }
+
     void restoreAtSpawn() {
         m_fields->defeated = false;
         m_fields->environmentDeath = false;
@@ -428,6 +503,7 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         resetDoubleJump();
         if (!m_player1) return;
         m_player1->m_isDead = false;
+        setLocalJetpack(false);
         updateMiniCube();
         m_player1->releaseAllButtons();
         if (m_player1->m_isUpsideDown) flipGravity(m_player1, false, true);
@@ -461,6 +537,7 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         m_fields->hitEffects.clear();
         m_fields->remoteSword.clearEffects();
         m_fields->remoteRainbow.clear();
+        m_fields->jetpackEffects.transformations = {};
         m_fields->localHud.displayedHealth.reset();
         m_fields->remoteHud.displayedHealth.reset();
         restoreAtSpawn();
@@ -504,18 +581,28 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         auto* fields = m_fields.self();
         auto& match = *fields->match;
         auto const& localAppearance = fields->localAppearance;
+        auto const vehicleIcon = static_cast<std::uint32_t>(std::max(1, GameManager::sharedState()->getPlayerJetpack()));
+        auto activeAppearance = localAppearance;
+        if (fields->localJetpack) activeAppearance.icon = vehicleIcon;
         AvatarState avatar;
+        battledash::JetpackAppearance jetpackAppearance;
         if (m_player1 && fields->ready) {
             if (m_player1->m_wasTeleported && !fields->teleportedLastFrame) ++fields->poseGeneration;
             fields->teleportedLastFrame = m_player1->m_wasTeleported;
             auto const position = m_player1->getPosition();
             avatar = {position.x, position.y, m_player1->getRotation(),
-                localAppearance.icon, localAppearance.primary, localAppearance.secondary,
+                activeAppearance.icon, activeAppearance.primary, activeAppearance.secondary,
                 m_player1->m_isDead || fields->defeated || !m_player1->isVisible() ? 0u : AvatarState::Visible};
             if (avatar.flags && m_player1->m_isUpsideDown) avatar.flags |= AvatarState::Inverted;
+            // Platformer reverses the player node; the vehicle sprite's flip flag need not change.
+            jetpackAppearance = {localAppearance.icon, vehicleIcon, m_player1->m_isGoingLeft};
         }
+        auto const heldHeading = fields->localJetpack && !m_isPaused && !fields->defeated &&
+            (avatar.flags & AvatarState::Visible) && battledash::rightButtonHeldInThisWindow()
+            ? jetpackAimHeading() : std::nullopt;
+        match.setJetpackTrigger(heldHeading.has_value(), heldHeading.value_or(0.f));
         match.tick(fields->ready ? fields->round : 0, avatar, fields->jump, fields->life,
-            localAppearance.glow, fields->localDeathEffect, fields->environmentDeath, fields->poseGeneration);
+            localAppearance.glow, fields->localDeathEffect, fields->environmentDeath, fields->poseGeneration, jetpackAppearance);
         auto const phase = match.phase();
         fields->networkLogElapsed += dt;
         if (fields->networkLogElapsed >= 1.f) {
@@ -542,6 +629,12 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         auto const size = CCDirector::get()->getWinSize();
         fields->scoreHud.update(match.score(), !roomError || fields->result, size);
         if (playing || finished) applyFighter(match.selfFighter());
+        setLocalJetpack(playing && !fields->defeated && match.selfFighter().jetpack());
+        fields->jetpackAim->setVisible(fields->localJetpack && !m_isPaused);
+        if (fields->localJetpack) fields->jetpackAim->setPosition(convertToNodeSpace(geode::cocos::getMousePos()));
+        fields->jetpackPrompt->setPosition({size.width * 0.5f, size.height - 76.f});
+        fields->jetpackPrompt->setVisible(playing && !fields->defeated && !m_isPaused &&
+            !fields->localJetpack && match.jetpackReady());
         pinFrozenPlayer();
         updateResult(match);
         fields->status->setPosition({size.width * 0.5f, size.height - (playing ? 74.f : 43.f)});
@@ -559,9 +652,14 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         auto const ownSide = *fields->spawn;
         auto const otherSide = ownSide == battledash::SpawnSide::Left ? battledash::SpawnSide::Right : battledash::SpawnSide::Left;
         auto const peerLife = match.peerFighter().life;
-        auto const peerAppearance = match.peerAppearance();
         auto const& self = match.selfFighter();
         auto const& peer = match.peerFighter();
+        auto const& peerJetpack = match.peerJetpackAppearance();
+        auto peerAppearance = match.peerAppearance();
+        auto peerCubeAppearance = peerAppearance;
+        if (peerJetpack.cubeIcon) peerCubeAppearance.icon = peerJetpack.cubeIcon;
+        if (!peer.jetpack()) peerAppearance = peerCubeAppearance;
+        else if (peerJetpack.vehicleIcon) peerAppearance.icon = peerJetpack.vehicleIcon;
         bool const skillsVisible = phase == RoomPhase::Playing;
         auto const activeKind = [skillsVisible](battledash::SkillState const& skill) {
             return skillsVisible && skill.secondsLeft() > 0.f ? skill.kind : battledash::ArenaSkill::None;
@@ -580,15 +678,18 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         skillStates[static_cast<std::size_t>(ownSide)] = self.skill;
         skillStates[static_cast<std::size_t>(otherSide)] = peer.skill;
         fields->skillHud.update(size, skillsVisible, match.skillRefreshSeconds(), skillStates);
-        fields->equippedHud.update(size, ownSide, skillsVisible, match.frozen(true), selfFast, match.castCooldownSeconds());
+        fields->equippedHud.update(size, ownSide, skillsVisible && !self.jetpack(), match.frozen(true),
+            selfFast, match.castCooldownSeconds());
         fields->castViews[0].update(match.cast(true), match.castAge(true), dt);
         fields->castViews[1].update(match.cast(false), match.castAge(false), dt);
+        fields->jetpackEffects.update(match.jetpackShots(), match.jetpackSnapshotAge(), dt);
         updateMiniCube();
-        updateRemote(match.renderedPeer(), peerAppearance, dt, peerLife != fields->peerLife || match.frozen(false),
-            peerSkill == battledash::ArenaSkill::MiniCube);
+        auto const peerPose = match.renderedPeer();
+        updateRemote(peerPose.avatar, peerAppearance, dt, peerLife != fields->peerLife || match.frozen(false),
+            peerSkill == battledash::ArenaSkill::MiniCube, peer.jetpack(), peerPose.jetpackAppearance);
         if (fields->remote) fields->remote->setOpacity(peerInvisible ? 0 : 255);
         fields->peerIndicator.update(this, playing && !peerInvisible && peer.health ? fields->remote.data() : nullptr,
-            size, otherSide, peerAppearance);
+            size, otherSide, peerAppearance, peer.jetpack());
         if (auto* ice = fields->freezeEffects) {
             ice->clear();
             auto const drawIce = [ice](CCNode* avatar, bool frozen) {
@@ -606,7 +707,7 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         fields->peerLife = peerLife;
         std::array<battledash::ArenaHitEffects::FighterView, 2> fighters{};
         fighters[static_cast<std::size_t>(ownSide)] = {m_player1, fields->life, localAppearance};
-        fighters[static_cast<std::size_t>(otherSide)] = {fields->remote, peerLife, peerAppearance};
+        fighters[static_cast<std::size_t>(otherSide)] = {fields->remote, peerLife, peerCubeAppearance};
         if (roomError) fields->hitEffects.clear();
         else fields->hitEffects.update(match.hits(), fighters);
         bool const showSwordEffects = playing || phase == RoomPhase::Countdown;
@@ -615,10 +716,10 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         fields->localRainbow.update(m_player1, localAppearance,
             playing && selfFast && !selfFrozen && self.health && !fields->defeated, dt);
         fields->remoteRainbow.update(fields->remote, peerAppearance, playing && peerFast && !peerFrozen && peer.health, dt);
-        fields->localSword.update(selfFast ? nullptr : m_player1, ownSide, selfFrozen ? 1.f : self.swingProgress(),
+        fields->localSword.update(selfFast || self.jetpack() ? nullptr : m_player1, ownSide, selfFrozen ? 1.f : self.swingProgress(),
             selfFrozen ? battledash::ArenaSkill::None : selfSkill, match.lobby().swordSkin(ownSide), dt,
             showSwordEffects && !fields->defeated && m_player1 && !m_player1->m_isDead, playing && !selfFrozen);
-        fields->remoteSword.update(peerFast ? nullptr : fields->remote.data(), otherSide, peerFrozen ? 1.f : peer.swingProgress(),
+        fields->remoteSword.update(peerFast || peer.jetpack() ? nullptr : fields->remote.data(), otherSide, peerFrozen ? 1.f : peer.swingProgress(),
             peerFrozen ? battledash::ArenaSkill::None : peerSkill, match.lobby().swordSkin(otherSide), dt,
             showSwordEffects && (phase == RoomPhase::Countdown || peer.health > 0), playing && !peerFrozen);
         fields->localShield.update(m_player1, self, playing, selfSkill == battledash::ArenaSkill::InvincibleShield);
@@ -633,13 +734,15 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
         battledash::poseTeamMarker(fields->localTeamMarker, roomError || selfInvisible ? nullptr : m_player1,
             m_player1 && m_player1->m_isUpsideDown);
         battledash::poseTeamMarker(fields->remoteTeamMarker, peerInvisible ? nullptr : fields->remote.data(),
-            (match.peer().flags & AvatarState::Inverted) != 0);
+            (peerPose.avatar.flags & AvatarState::Inverted) != 0);
         bool const showHealth = phase == RoomPhase::Countdown || playing || finished;
         if (showHealth) {
-            fields->localHud.update(this, ownSide, size, localAppearance, self);
+            activeAppearance.icon = self.jetpack() ? vehicleIcon : localAppearance.icon;
+            fields->localHud.update(this, ownSide, size, activeAppearance, self);
             fields->remoteHud.update(this, otherSide, size, peerAppearance, peer);
         }
-        fields->localHud.updateShield(ownSide, match.shieldCooldownProgress(), playing || phase == RoomPhase::Countdown);
+        fields->localHud.updateShield(ownSide, match.shieldCooldownProgress(),
+            !self.jetpack() && (playing || phase == RoomPhase::Countdown));
         fields->localHud.updateNetwork(match.networkFor(ownSide));
         fields->remoteHud.updateNetwork(match.networkFor(otherSide));
         if (fields->localHud.root) fields->localHud.root->setVisible(showHealth || fields->result);
@@ -653,7 +756,8 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
             skill.kind == battledash::ArenaSkill::MiniCube && skill.secondsLeft() > 0.f);
     }
 
-    void updateRemote(battledash::AvatarState const& avatar, battledash::CubeAppearance const& appearance, float dt, bool respawned, bool mini) {
+    void updateRemote(battledash::AvatarState const& avatar, battledash::CubeAppearance const& appearance,
+        float dt, bool respawned, bool mini, bool jetpack, battledash::JetpackAppearance const& jetpackAppearance) {
         auto* fields = m_fields.self();
         auto* parent = m_player1 ? m_player1->getParent() : nullptr;
         if (!parent || !(avatar.flags & battledash::AvatarState::Visible)) {
@@ -668,10 +772,33 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
             parent->addChild(fields->remote, m_player1->getZOrder());
         }
         auto& remote = fields->remote;
-        if (created || fields->remoteAppearance != appearance) {
-            battledash::paintAvatar(remote, appearance);
+        bool const changedForm = fields->remoteJetpack != jetpack;
+        if (created || fields->remoteAppearance != appearance || changedForm) {
+            if (jetpack && !fields->remoteJetpack) fields->jetpackEffects.transform(false, {avatar.x, avatar.y});
+            battledash::paintAvatar(remote, appearance, jetpack);
             fields->remoteAppearance = appearance;
+            fields->remoteJetpack = jetpack;
         }
+        if (jetpack) {
+            auto riderAppearance = appearance;
+            riderAppearance.icon = jetpackAppearance.cubeIcon ? jetpackAppearance.cubeIcon : 1;
+            if (!fields->remoteRider) {
+                fields->remoteRider = SimplePlayer::create(battledash::stockCubeIcon(riderAppearance.icon));
+                if (fields->remoteRider) {
+                    fields->remoteRider->setScale(battledash::JetpackRiderScale);
+                    remote->addChild(fields->remoteRider, -1);
+                    battledash::paintAvatar(fields->remoteRider, riderAppearance);
+                    fields->remoteRiderAppearance = riderAppearance;
+                }
+            } else if (fields->remoteRiderAppearance != riderAppearance) {
+                battledash::paintAvatar(fields->remoteRider, riderAppearance);
+                fields->remoteRiderAppearance = riderAppearance;
+            }
+            if (fields->remoteRider && remote->m_firstLayer) {
+                fields->remoteRider->setPosition(remote->m_firstLayer->getPosition() + battledash::JetpackRiderOffset);
+            }
+        }
+        if (fields->remoteRider) fields->remoteRider->setVisible(jetpack);
 
         auto const current = remote->getPosition();
         bool const teleported = std::hypot(avatar.x - current.x, avatar.y - current.y) > battledash::PortalSnapDistance;
@@ -679,14 +806,15 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
             fields->remoteSword.clearEffects();
             fields->remoteRainbow.clear();
         }
-        bool const snap = created || respawned || !remote->isVisible() || teleported;
+        // The Jetpack pose already comes from the network interpolation buffer.
+        bool const snap = jetpack || changedForm || created || respawned || !remote->isVisible() || teleported;
         float const smoothing = Mod::get()->getSettingValue<bool>("legacy-remote-smoothing") ? 18.f : 40.f;
         auto const blend = snap ? 1.f : 1.f - std::exp(-smoothing * std::clamp(dt, 0.f, 0.1f));
         remote->setPosition({current.x + (avatar.x - current.x) * blend, current.y + (avatar.y - current.y) * blend});
         auto const angle = remote->getRotation();
         remote->setRotation(snap ? avatar.rotation : angle + std::remainder(avatar.rotation - angle, 360.f) * blend);
         float const scale = mini ? battledash::MiniCubeScale : 1.f;
-        remote->setScaleX(scale);
+        remote->setScaleX(jetpack && jetpackAppearance.facingLeft ? -scale : scale);
         remote->setScaleY((avatar.flags & battledash::AvatarState::Inverted) ? -scale : scale);
         remote->setVisible(true);
     }
@@ -694,11 +822,14 @@ class $modify(BattleDashArenaPlayLayer, PlayLayer) {
 
 class $modify(BattleDashArenaKeyboard, CCKeyboardDispatcher) {
     bool dispatchKeyboardMSG(enumKeyCodes key, bool down, bool repeat, double timestamp) {
-        if (key == KEY_E && down && !repeat) {
+        if ((key == KEY_E || key == KEY_X) && down && !repeat) {
             if (auto* play = PlayLayer::get(); play && battledash::arenaMatch(play->m_level)) {
                 auto* fields = static_cast<BattleDashArenaPlayLayer*>(play)->m_fields.self();
                 if (!play->m_isPaused && !fields->result && fields->ready && !fields->defeated &&
-                    play->m_player1 && !play->m_player1->m_isDead) fields->match->requestCast();
+                    play->m_player1 && !play->m_player1->m_isDead) {
+                    if (key == KEY_X) fields->match->requestJetpack();
+                    else fields->match->requestCast();
+                }
             }
         }
         // Keep the native top delegate in place for movement, pause and key releases.

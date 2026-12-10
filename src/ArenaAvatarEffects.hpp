@@ -19,8 +19,10 @@ struct EdgePlayerIndicator {
     cocos2d::CCNode* root = nullptr;
     SimplePlayer* icon = nullptr;
     CubeAppearance appearance;
+    bool jetpack = false;
 
-    void update(cocos2d::CCNode* hud, cocos2d::CCNode* cube, cocos2d::CCSize size, SpawnSide side, CubeAppearance const& selected);
+    void update(cocos2d::CCNode* hud, cocos2d::CCNode* cube, cocos2d::CCSize size, SpawnSide side,
+        CubeAppearance const& selected, bool flying);
 };
 
 struct RainbowTrail {

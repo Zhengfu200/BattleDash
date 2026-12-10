@@ -21,6 +21,9 @@ constexpr auto FastSendInterval = std::chrono::duration_cast<std::chrono::steady
     std::chrono::duration<double>(1.0 / 60));
 constexpr std::ptrdiff_t LegacyPacketSize = 264;
 constexpr std::ptrdiff_t EquippedSkillPacketSize = 344;
+constexpr std::ptrdiff_t SnapshotPacketSize = 376;
+constexpr std::ptrdiff_t JetpackPacketSize = 544;
+constexpr std::uint32_t LegacyJetpackCooldownMs = 1000;
 
 struct RoomUpdate {
     std::uint32_t magic;
@@ -56,6 +59,13 @@ struct RoomUpdate {
     std::uint32_t reservedSkin = 0;
     std::uint32_t poseGeneration = 0;
     std::array<std::uint32_t, 4> snapshotReserved{};
+    std::uint32_t snapshotPadding = 0;
+    std::uint32_t transformRequest = 0;
+    std::uint32_t fireRequest = 0;
+    float fireHeading = 0.f;
+    std::uint32_t fireHeld = 0;
+    std::uint32_t jetpackAppearance = 0;
+    std::array<std::uint32_t, 1 + JetpackShotSlots * 6> jetpackReserved{};
 };
 
 struct RoomReply {
@@ -106,11 +116,25 @@ struct RoomReply {
     std::uint32_t snapshotSequence = 0;
     std::uint32_t serverTime = 0;
     std::uint32_t peerPoseGeneration = 0;
+    std::uint32_t peerJetpackAppearance = 0;
+    std::uint32_t transformAck = 0;
+    std::uint32_t fireAck = 0;
+    std::uint32_t jetpackMs = 0;
+    std::uint32_t peerJetpackMs = 0;
+    std::uint32_t swordDeaths = 0;
+    std::uint32_t fireCooldownMs = 0;
+    std::array<JetpackShot, JetpackShotSlots> jetpackShots{};
 };
 
 static_assert(std::endian::native == std::endian::little);
 static_assert(sizeof(AvatarState) == 28 && sizeof(CombatHit) == 24);
-static_assert(sizeof(RoomUpdate) == 376 && sizeof(RoomReply) == 376);
+static_assert(sizeof(JetpackShot) == 24);
+static_assert(sizeof(RoomUpdate) == 976 && sizeof(RoomReply) == 976);
+static_assert(offsetof(RoomUpdate, poseGeneration) == 352);
+static_assert(offsetof(RoomUpdate, transformRequest) == SnapshotPacketSize);
+static_assert(offsetof(RoomUpdate, fireHeld) == 388);
+static_assert(offsetof(RoomUpdate, jetpackAppearance) == 392 && offsetof(RoomReply, peerJetpackAppearance) == 372);
+static_assert(offsetof(RoomReply, transformAck) == SnapshotPacketSize && offsetof(RoomReply, jetpackShots) == 400);
 static_assert(offsetof(RoomUpdate, swordSkin) == EquippedSkillPacketSize &&
     offsetof(RoomReply, swordSkins) == EquippedSkillPacketSize);
 static_assert(sizeof(EquippedCast) == 24);
@@ -136,7 +160,9 @@ static_assert(offsetof(RoomUpdate, loadedMap) == 256 && offsetof(RoomReply, map)
 static_assert(offsetof(RoomUpdate, requestedMap) == 260 && offsetof(RoomReply, skillRefreshMs) == 260);
 
 constexpr std::size_t roomPacketSize(std::uint32_t version) {
-    if (version >= SnapshotArenaVersion) return sizeof(RoomUpdate);
+    if (version >= RapidFireArenaVersion) return sizeof(RoomUpdate);
+    if (version >= JetpackArenaVersion) return JetpackPacketSize;
+    if (version >= SnapshotArenaVersion) return SnapshotPacketSize;
     if (version >= SwordSkinArenaVersion) return EquippedSkillPacketSize + 8;
     return version >= EquippedSkillArenaVersion ? EquippedSkillPacketSize : LegacyPacketSize;
 }
@@ -185,10 +211,18 @@ bool reasonable(EquippedCast const& cast, std::uint32_t version) {
         std::abs(cast.heading) <= 3.2f && cast.ageMs <= maxAge;
 }
 
+bool reasonableShot(JetpackShot const& shot) {
+    if (!shot.id) return shot.remainingMs == 0;
+    return std::abs(shot.x) <= 12000.f && std::abs(shot.y) <= 12000.f && std::abs(shot.heading) <= 3.2f &&
+        shot.impact <= 1 && shot.remainingMs > 0 &&
+        shot.remainingMs <= (shot.impact ? JetpackShotImpactMs : JetpackShotFlightMs);
+}
+
 } // namespace
 
 void MatchClient::tick(std::uint32_t readyRound, AvatarState local, std::uint32_t jump, std::uint32_t life,
-    std::uint32_t glow, std::uint32_t deathEffect, bool environmentDeath, std::uint32_t poseGeneration) {
+    std::uint32_t glow, std::uint32_t deathEffect, bool environmentDeath, std::uint32_t poseGeneration,
+    JetpackAppearance jetpackAppearance) {
     m_hits.clear();
     if (!m_socket.isOpen()) {
         return;
@@ -198,6 +232,7 @@ void MatchClient::tick(std::uint32_t readyRound, AvatarState local, std::uint32_
     bool const hasHalfHearts = m_arenaVersion >= DashDamageArenaVersion;
     auto const maxSkill = m_arenaVersion >= MobilitySkillsVersion ? ArenaSkill::Invisible : ArenaSkill::Heal;
     auto const maxWireHealth = hasHalfHearts ? MaxHealthHalves : MaxHealth;
+    auto const maxFireCooldown = m_arenaVersion >= RapidFireArenaVersion ? JetpackShotCooldownMs : LegacyJetpackCooldownMs;
     auto const packetSize = roomPacketSize(m_arenaVersion);
     if (m_pendingShield && (now >= m_shieldRequestExpires || readyRound != m_round.number ||
         life != m_selfFighter.life || !(local.flags & AvatarState::Visible))) {
@@ -207,6 +242,11 @@ void MatchClient::tick(std::uint32_t readyRound, AvatarState local, std::uint32_
         life != m_selfFighter.life || !(local.flags & AvatarState::Visible) || frozen(true))) {
         m_pendingCast = 0;
     }
+    bool const canSendJetpackInput = readyRound == m_round.number && life == m_selfFighter.life &&
+        (local.flags & AvatarState::Visible) && !environmentDeath && !frozen(true);
+    bool const fireHeld = canSendJetpackInput && m_selfFighter.jetpack() && m_fireHeld;
+    if (!canSendJetpackInput || now >= m_transformExpires) m_pendingTransform = 0;
+    if (!canSendJetpackInput || now >= m_fireExpires) m_pendingFire = 0;
     bool const fastSend = m_arenaVersion >= TimedCombatArenaVersion && canPlay();
     if (fastSend != m_fastSend) {
         m_fastSend = fastSend;
@@ -231,7 +271,9 @@ void MatchClient::tick(std::uint32_t readyRound, AvatarState local, std::uint32_
             ready ? deathEffect : 0u, ready && environmentDeath ? 1u : 0u,
             m_lobbyReadyRequested ? 1u : 0u,
             static_cast<std::uint32_t>(std::lround(m_rttMs)), {}, m_pendingShield, {},
-            m_loadedMap, m_requestedMap, m_pendingCast, {}, m_requestedSwordSkin, poseGeneration,
+            m_loadedMap, m_requestedMap, m_pendingCast, {}, m_requestedSwordSkin, 0, poseGeneration,
+            {}, 0, m_pendingTransform, m_pendingFire, fireHeld ? m_triggerHeading : m_fireHeading,
+            fireHeld ? 1u : 0u, ready ? jetpackAppearance.packed() : 0u,
         };
         m_socket.send(std::as_bytes(std::span(&update, 1)).first(packetSize));
         if (due) m_nextSend += ((now - m_nextSend) / interval + 1) * interval;
@@ -281,6 +323,9 @@ void MatchClient::tick(std::uint32_t readyRound, AvatarState local, std::uint32_
             reply.swingMs > SwingDurationMs || reply.peerSwingMs > SwingDurationMs ||
             reply.shieldMs > ShieldDurationMs || reply.peerShieldMs > ShieldDurationMs ||
             reply.shieldCooldownMs > ShieldCooldownMs ||
+            reply.jetpackMs > JetpackDurationMs || reply.peerJetpackMs > JetpackDurationMs ||
+            reply.swordDeaths > 3 || reply.fireCooldownMs > maxFireCooldown ||
+            !std::ranges::all_of(reply.jetpackShots, reasonableShot) ||
             badSkillWords ||
             reply.swordSkins[0] > SwordSkin::Void || reply.swordSkins[1] > SwordSkin::Void ||
             (hasEquippedSkills && (reply.castCooldownMs > CastCooldownMs || reply.frozenMs > FreezeDurationMs ||
@@ -343,6 +388,7 @@ void MatchClient::tick(std::uint32_t readyRound, AvatarState local, std::uint32_
             m_rematchRequested = false;
             m_pendingShield = 0;
             m_pendingCast = 0;
+            m_pendingTransform = m_pendingFire = 0;
             m_nextSend = now;
             m_lastHit = 0;
             m_hits.clear();
@@ -360,6 +406,15 @@ void MatchClient::tick(std::uint32_t readyRound, AvatarState local, std::uint32_
         }
         m_peer = reply.peer;
         m_peerGlow = reply.glow <= CubeAppearance::GlowMask ? reply.glow : 0;
+        auto const appearance = JetpackAppearance::unpack(reply.peerJetpackAppearance);
+        if (appearance.cubeIcon) {
+            m_peerJetpackAppearance = appearance;
+        } else if (reply.peerJetpackMs) {
+            // Older relays carry the vehicle in the avatar slot, so retain the previous Cube.
+            m_peerJetpackAppearance.vehicleIcon = reply.peer.icon;
+        } else if (reply.peer.flags & AvatarState::Visible) {
+            m_peerJetpackAppearance = {reply.peer.icon};
+        }
         m_score = reply.score;
         if (isNewer(acknowledgedInput, m_lastInputAck) && stamp.sequence == acknowledgedInput) {
             auto const rttMs = std::clamp(std::chrono::duration<float, std::milli>(rtt).count(), 1.f, float(MaxRttMs));
@@ -375,12 +430,13 @@ void MatchClient::tick(std::uint32_t readyRound, AvatarState local, std::uint32_
             m_lastServerTime = reply.serverTime;
             m_serverLocalTime = sampleAt;
             if (reply.peerLife != m_peerFighter.life || reply.peerPoseGeneration != m_peerPoseGeneration ||
+                (reply.peerJetpackMs != 0) != m_peerFighter.jetpack() ||
                 !(reply.peer.flags & AvatarState::Visible)) {
                 m_peerSnapshots.clear();
             }
             m_peerPoseGeneration = reply.peerPoseGeneration;
             if (m_peerSnapshots.empty() || sampleAt > m_peerSnapshots.back().at) {
-                m_peerSnapshots.push_back({sampleAt, reply.peer});
+                m_peerSnapshots.push_back({sampleAt, {reply.peer, m_peerJetpackAppearance}});
                 while (m_peerSnapshots.size() > 16 ||
                     m_peerSnapshots.size() > 2 && sampleAt - m_peerSnapshots[1].at > 500ms) {
                     m_peerSnapshots.pop_front();
@@ -397,6 +453,13 @@ void MatchClient::tick(std::uint32_t readyRound, AvatarState local, std::uint32_
             reply.phase != RoomPhase::Playing) m_pendingShield = 0;
         if (reply.castAck == m_pendingCast || m_selfFighter.life != reply.life || !reply.health ||
             reply.phase != RoomPhase::Playing || reply.frozenMs) m_pendingCast = 0;
+        if (reply.transformAck == m_pendingTransform || m_selfFighter.life != reply.life || !reply.health ||
+            reply.phase != RoomPhase::Playing) m_pendingTransform = 0;
+        if (reply.fireAck == m_pendingFire || !reply.jetpackMs || reply.frozenMs) m_pendingFire = 0;
+        m_jetpackSwordDeaths = reply.swordDeaths;
+        m_fireReadyAt = endTime(reply.fireCooldownMs);
+        m_jetpackShots = reply.jetpackShots;
+        m_jetpackSampleAt = now - half;
         m_castReadyAt = reply.castCooldownMs ? now + std::chrono::milliseconds(reply.castCooldownMs) : Clock::time_point{};
         m_frozenUntil = {endTime(reply.frozenMs), endTime(reply.peerFrozenMs)};
         m_frozenPose = frozenPose;
@@ -411,9 +474,9 @@ void MatchClient::tick(std::uint32_t readyRound, AvatarState local, std::uint32_
         };
         auto const healthScale = hasHalfHearts ? 1u : 2u;
         m_selfFighter = {reply.health * healthScale, reply.life, endTime(reply.swingMs), endTime(reply.shieldMs),
-            hasSkills ? decodeSkill(reply.selfSkill) : SkillState{}};
+            hasSkills ? decodeSkill(reply.selfSkill) : SkillState{}, endTime(reply.jetpackMs)};
         m_peerFighter = {reply.peerHealth * healthScale, reply.peerLife, endTime(reply.peerSwingMs), endTime(reply.peerShieldMs),
-            hasSkills ? decodeSkill(reply.peerSkill) : SkillState{}};
+            hasSkills ? decodeSkill(reply.peerSkill) : SkillState{}, endTime(reply.peerJetpackMs)};
         if (m_phase == RoomPhase::Countdown) {
             if (reply.countdownMs <= 3000 && rtt <= m_bestRtt) {
                 m_bestRtt = rtt;

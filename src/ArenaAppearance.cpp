@@ -41,8 +41,10 @@ int stockCubeIcon(std::uint32_t icon) {
     return icon >= 1 && count >= 1 && icon <= static_cast<std::uint32_t>(count) ? static_cast<int>(icon) : 1;
 }
 
-void paintAvatar(SimplePlayer* icon, CubeAppearance const& appearance) {
-    icon->updatePlayerFrame(stockCubeIcon(appearance.icon), IconType::Cube);
+void paintAvatar(SimplePlayer* icon, CubeAppearance const& appearance, bool jetpack) {
+    auto const type = jetpack ? IconType::Jetpack : IconType::Cube;
+    auto const count = static_cast<std::uint32_t>(std::max(1, GameManager::sharedState()->countForType(type)));
+    icon->updatePlayerFrame(static_cast<int>(appearance.icon >= 1 && appearance.icon <= count ? appearance.icon : 1), type);
     icon->setColors(unpackColor(appearance.primary), unpackColor(appearance.secondary));
     if (appearance.glow & CubeAppearance::GlowEnabled) {
         icon->setGlowOutline(unpackColor(appearance.glow));

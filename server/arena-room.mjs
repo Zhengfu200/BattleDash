@@ -1,8 +1,9 @@
 import { randomBytes, randomInt } from 'node:crypto';
-import { bombTerrainForMap } from './bomb-terrain.mjs';
+import { bombTerrainForMap, jetpackTerrainForMap } from './bomb-terrain.mjs';
 import { acceptCombatInput, activeSkill, advanceCombat, arenaSkill, combatAvatar, createCombat, grantSkills,
     reportEnvironmentDeath, shieldCooldownRemaining, shieldRemaining, skillRefreshMs, swingRemaining,
-    castCooldownRemaining, equippedSkill, freezeRemaining, visibleCast } from './arena-combat.mjs';
+    acceptJetpackInput, castCooldownRemaining, equippedSkill, freezeRemaining, jetpackActive, visibleCast,
+    visibleJetpackShots } from './arena-combat.mjs';
 
 const magic = 0x32304442; // BD02, little endian.
 const roomQueryMagic = 0x51524442; // BDRQ
@@ -34,6 +35,15 @@ const equippedSkillPacketSize = mapPacketSize + 80;
 // Protocol 26 appends the requested skin (and a reserved word), or the two confirmed skins in seat order.
 const swordSkinPacketSize = equippedSkillPacketSize + 8;
 const snapshotPacketSize = swordSkinPacketSize + 24;
+const jetpackOffset = snapshotPacketSize;
+const jetpackShotOffset = jetpackOffset + 24;
+const jetpackAppearanceOffset = jetpackOffset + 16;
+const peerJetpackAppearanceOffset = snapshotPacketSize - 4;
+const jetpackShotSize = 24;
+const jetpackShotsPerReply = 6;
+const rapidFireShotsPerReply = 24;
+const jetpackPacketSize = jetpackShotOffset + jetpackShotSize * jetpackShotsPerReply;
+const rapidFirePacketSize = jetpackShotOffset + jetpackShotSize * rapidFireShotsPerReply;
 const swordSkinOffset = equippedSkillPacketSize;
 const lastSwordSkin = 5;
 const castOffset = mapPacketSize + 32;
@@ -64,6 +74,8 @@ const mobilitySkillsVersion = 32;
 const bombArenaVersion = 33;
 const timedCombatArenaVersion = 34;
 const snapshotArenaVersion = 35;
+const jetpackArenaVersion = 36;
+const rapidFireArenaVersion = 37;
 const floorSpikeArenaVersion = 11;
 const mapsArenaVersion = 12;
 const killScoreArenaVersion = 13;
@@ -106,7 +118,29 @@ function newCombat(version, mapId = 0) {
     return createCombat(hasDefaultSpike, bundledArenaSpawns[mapId], version >= persistentLaserArenaVersion,
         version >= rebalancedSkillsVersion, version >= dashDamageArenaVersion, version >= mobilitySkillsVersion,
         version >= bombArenaVersion ? bombTerrainForMap(mapId) : [],
-        version >= snapshotArenaVersion ? 2 : Number(version >= timedCombatArenaVersion));
+        version >= snapshotArenaVersion ? 2 : Number(version >= timedCombatArenaVersion), version >= jetpackArenaVersion,
+        version >= jetpackArenaVersion ? jetpackTerrainForMap(mapId) : [], version >= rapidFireArenaVersion);
+}
+
+function writeJetpack(response, combat, fighter, opponent, now, shotSlots) {
+    response.writeUInt32LE(fighter.jetpack.transformAck, jetpackOffset);
+    response.writeUInt32LE(fighter.jetpack.fireAck, jetpackOffset + 4);
+    for (const [index, owner] of [fighter, opponent].entries()) {
+        if (owner.hp && jetpackActive(owner, now)) {
+            response.writeUInt32LE(Math.ceil(owner.jetpack.until - now), jetpackOffset + 8 + index * 4);
+        }
+    }
+    response.writeUInt32LE(fighter.jetpack.swordDeaths, jetpackOffset + 16);
+    response.writeUInt32LE(Math.max(0, Math.ceil(fighter.jetpack.shotReadyAt - now)), jetpackOffset + 20);
+    for (const [index, shot] of visibleJetpackShots(combat, now).slice(0, shotSlots).entries()) {
+        const offset = jetpackShotOffset + index * jetpackShotSize;
+        response.writeUInt32LE(shot.id, offset);
+        response.writeUInt32LE(shot.burst ? 1 : 0, offset + 4);
+        response.writeFloatLE(shot.x, offset + 8);
+        response.writeFloatLE(shot.y, offset + 12);
+        response.writeFloatLE(shot.heading, offset + 16);
+        response.writeUInt32LE(shot.remaining, offset + 20);
+    }
 }
 
 function inLobby(room) {
@@ -119,6 +153,12 @@ function validAvatar(packet, version) {
     return Math.abs(packet.readFloatLE(36)) <= 10000 && Math.abs(packet.readFloatLE(40)) <= 10000 &&
         Math.abs(packet.readFloatLE(44)) <= 1e7 && icon >= 1 && icon <= 1000 &&
         (flags <= 1 || (version >= arena67Version && flags === 3));
+}
+
+function jetpackAppearanceWord(word) {
+    const cube = word & 1023;
+    const vehicle = (word >>> 10) & 1023;
+    return word >>> 21 === 0 && cube >= 1 && cube <= 1000 && vehicle >= 1 && vehicle <= 1000 ? word : 0;
 }
 
 function skillWord(fighter, now, version) {
@@ -247,7 +287,9 @@ export function createArenaRoom(socket, isNewer,
             socket.send(response, sender.port, sender.address, () => {});
             return true;
         }
-        const withSnapshots = packet.length === snapshotPacketSize;
+        const withRapidFire = packet.length === rapidFirePacketSize;
+        const withJetpack = withRapidFire || packet.length === jetpackPacketSize;
+        const withSnapshots = withJetpack || packet.length === snapshotPacketSize;
         const withSwordSkins = packet.length === swordSkinPacketSize || withSnapshots;
         const withEquippedSkills = withSwordSkins || packet.length === equippedSkillPacketSize;
         const withMap = withEquippedSkills || packet.length === mapPacketSize;
@@ -268,6 +310,8 @@ export function createArenaRoom(socket, isNewer,
         const version = packet.readUInt32LE(24);
         if (withEquippedSkills !== (version >= equippedSkillArenaVersion)) return true;
         if (withSwordSkins !== (version >= swordSkinArenaVersion)) return true;
+        if (withJetpack !== (version >= jetpackArenaVersion)) return true;
+        if (withRapidFire !== (version >= rapidFireArenaVersion)) return true;
         const withSkills = withMap && version >= randomSkillArenaVersion;
         const withLobbySkills = withMap && version >= readyRoomArenaVersion;
         const role = packet.readUInt32LE(28);
@@ -319,6 +363,8 @@ export function createArenaRoom(socket, isNewer,
                     response.writeUInt32LE(skillWord(opponent, snapshotNow, version), peerSkillOffset);
                     response.writeUInt32LE(Math.ceil(skillRefreshMs - roundElapsed % skillRefreshMs), skillRefreshOffset);
                     if (withEquippedSkills) writeEquippedSkills(response, self, opponent, snapshotNow);
+                    if (withJetpack) writeJetpack(response, match.combat, self, opponent, snapshotNow,
+                        withRapidFire ? rapidFireShotsPerReply : jetpackShotsPerReply);
                 }
             }
             if (match?.scores) {
@@ -365,6 +411,11 @@ export function createArenaRoom(socket, isNewer,
                 response.writeUInt32LE(snapshot?.sequence ?? 0, 360);
                 response.writeUInt32LE(snapshot?.time ?? 0, 364);
                 response.writeUInt32LE(snapshot ? match?.combat?.fighters[1 - side]?.poseGeneration ?? 0 : 0, 368);
+                if (withRapidFire && snapshot) {
+                    const opponent = match.players[1 - side];
+                    response.writeUInt32LE(opponent?.loaded ? opponent.jetpackAppearance ?? 0 : 0,
+                        peerJetpackAppearanceOffset);
+                }
             }
             if (withNetwork) {
                 const opponent = match?.players[1 - side];
@@ -484,6 +535,9 @@ export function createArenaRoom(socket, isNewer,
         } else if (roundMatches && !room.round?.winner) {
             member.loaded = knownRoom === room.id && flags === ready;
             member.avatar = member.loaded ? packet.subarray(avatarOffset, avatarOffset + invisible.length) : invisible;
+            if (withRapidFire) {
+                member.jetpackAppearance = member.loaded ? jetpackAppearanceWord(packet.readUInt32LE(jetpackAppearanceOffset)) : 0;
+            }
             const glow = withAppearance && member.loaded ? packet.readUInt32LE(packetGlowOffset) : 0;
             member.glow = glow <= glowMask ? glow : 0;
             const deathEffect = withDeathEffects && member.loaded ? packet.readUInt32LE(deathEffectOffset) : 0;
@@ -518,6 +572,13 @@ export function createArenaRoom(socket, isNewer,
                 acceptCombatInput(fighters[side], packet, member.loaded, status === phase.playing, now, isNewer,
                     shieldRequest, castRequest, withSnapshots ? packet.readUInt32LE(352) : undefined);
                 if (status === phase.playing) {
+                    if (withJetpack && member.loaded && packet.readUInt32LE(environmentDeathOffset) === 0 &&
+                        packet.readUInt32LE(60) !== 0) {
+                        acceptJetpackInput(fighters[side], now, packet.readUInt32LE(68),
+                            packet.readUInt32LE(jetpackOffset), packet.readUInt32LE(jetpackOffset + 4),
+                            packet.readFloatLE(jetpackOffset + 8), isNewer,
+                            withRapidFire && packet.readUInt32LE(jetpackOffset + 12) === 1);
+                    }
                     const onHit = hit => {
                         if (hit.lethal && room.scores) ++room.scores[1 - hit.victim];
                         if (room.hits) {

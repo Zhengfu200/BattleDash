@@ -33,7 +33,8 @@ void poseTeamMarker(CCDrawNode* marker, CCNode* cube, bool inverted) {
     }
 }
 
-void EdgePlayerIndicator::update(CCNode* hud, CCNode* cube, CCSize size, SpawnSide side, CubeAppearance const& selected) {
+void EdgePlayerIndicator::update(CCNode* hud, CCNode* cube, CCSize size, SpawnSide side, CubeAppearance const& selected,
+    bool flying) {
     if (root) root->setVisible(false);
     if (!cube || !cube->isVisible() || !cube->getParent()) return;
     auto const screen = hud->convertToNodeSpace(cube->getParent()->convertToWorldSpace(cube->getPosition()));
@@ -47,13 +48,15 @@ void EdgePlayerIndicator::update(CCNode* hud, CCNode* cube, CCSize size, SpawnSi
         icon = SimplePlayer::create(stockCubeIcon(selected.icon));
         icon->setScale(0.58f);
         root->addChild(icon);
-        paintAvatar(icon, selected);
+        paintAvatar(icon, selected, flying);
         appearance = selected;
+        jetpack = flying;
         hud->addChild(root, 98);
     }
-    if (appearance != selected) {
-        paintAvatar(icon, selected);
+    if (appearance != selected || jetpack != flying) {
+        paintAvatar(icon, selected, flying);
         appearance = selected;
+        jetpack = flying;
     }
     CCPoint const center{size.width / 2.f, size.height / 2.f};
     auto const direction = screen - center;

@@ -47,9 +47,13 @@ struct FighterHud {
     int shieldSteps = -1;
     std::array<cocos2d::CCSprite*, MaxHealth> hearts{};
     std::array<cocos2d::CCSprite*, MaxHealth> halfHearts{};
+    cocos2d::CCSprite* goldHeart = nullptr;
+    cocos2d::CCLabelBMFont* jetpackTimer = nullptr;
+    int displayedJetpackSeconds = 0;
     cocos2d::CCNode* fragments = nullptr;
     std::optional<std::uint32_t> displayedHealth;
     std::uint32_t displayedLife = 0;
+    bool displayedJetpack = false;
     CubeAppearance appearance;
     NetworkLink displayedNetwork;
 

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { bundledArenaSpawns, createArenaRoom } from './arena-room.mjs';
-import { bombTerrainForMap } from './bomb-terrain.mjs';
-import { acceptCombatInput, advanceCombat, arenaSkill, createCombat, equippedSkill, grantSkills,
-    shieldCooldownRemaining, shieldRemaining } from './arena-combat.mjs';
+import { bombTerrainForMap, jetpackTerrainForMap } from './bomb-terrain.mjs';
+import { acceptCombatInput, acceptJetpackInput, advanceCombat, arenaSkill, createCombat, equippedSkill, grantSkills,
+    jetpackActive, reportEnvironmentDeath, shieldCooldownRemaining, shieldRemaining, visibleJetpackShots } from './arena-combat.mjs';
 
 const magic = 0x32304442;
 const host = { session: 1n, port: 20001, role: 1 };
@@ -27,8 +27,10 @@ function fixture(options) {
         deathEffects = false, deathEffect = 1, lobby = false, lobbyEpoch = 0, lobbyReady = 0, network = false, rtt = 0,
         shield = false, shieldRequest = 0, map = false, loadedMap = 0xffffffff, selection = 0xffffffff, environmentDeath = 0,
         avatarFlags = 1, rotation = 0, lobbySkill = 0, castRequest = 0, swordSkin = 0, poseGeneration = 0,
+        transformRequest = 0, fireRequest = 0, fireHeading = 0, fireHeld = false, jetpackAppearance = 0,
     } = {}) => {
-        const packet = Buffer.alloc(map ? version >= 35 ? 376 : version >= 26 ? 352 : version >= 25 ? 344 : 264 :
+        const packet = Buffer.alloc(map ? version >= 37 ? 976 : version >= 36 ? 544 :
+            version >= 35 ? 376 : version >= 26 ? 352 : version >= 25 ? 344 : 264 :
             shield ? 256 : network ? 240 : lobby ? 224 : deathEffects ? 216 : appearance ? 200 : effects ? 192 : rounds ? 112 : point ? 96 : combat ? 88 : 64);
         packet.writeUInt32LE(magic, 0);
         packet.writeUInt32LE(seq, 4);
@@ -68,8 +70,17 @@ function fixture(options) {
             packet.writeUInt32LE(selection, 260);
         }
         if (packet.length >= 344) packet.writeUInt32LE(castRequest, 264);
-        if (packet.length === 352) packet.writeUInt32LE(swordSkin, 344);
+        if (packet.length >= 352) packet.writeUInt32LE(swordSkin, 344);
         if (packet.length >= 376) packet.writeUInt32LE(poseGeneration, 352);
+        if (packet.length >= 544) {
+            packet.writeUInt32LE(transformRequest, 376);
+            packet.writeUInt32LE(fireRequest, 380);
+            packet.writeFloatLE(fireHeading, 384);
+        }
+        if (packet.length >= 976) {
+            packet.writeUInt32LE(Number(fireHeld), 388);
+            packet.writeUInt32LE(jetpackAppearance, 392);
+        }
         reply = undefined;
         assert.equal(arena.handle(packet, { address: '127.0.0.1', port: player.port }, now), true);
         if (!reply) return undefined;
@@ -714,6 +725,258 @@ test('protocol 35 advances on server ticks and broadcasts one shared snapshot to
     assert.equal(snapshots[0].readUInt32LE(360), snapshots[0].readUInt32LE(4));
     assert.ok(snapshots[0].readUInt32LE(352) > 2);
     assert.equal(snapshots[1].readUInt32LE(368), 2);
+});
+
+function jetpackMatch({ distance = 50, terrain = [], rapidFire = false } = {}) {
+    const spawns = [[300, 300], [300 + distance, 300]];
+    const combat = createCombat(false, spawns, true, true, true, true, [], 2, true, terrain, rapidFire);
+    const [left, right] = combat.fighters;
+    const hits = [];
+    const newer = (a, b) => a > b;
+    function input(fighter, at, { jump = 0, shield = 0, cast = 0, transform = 0, fire = 0, heading = 0, held = false } = {}) {
+        const packet = Buffer.alloc(88);
+        packet.writeFloatLE(fighter.spawnX, 36);
+        packet.writeFloatLE(fighter.spawnY, 40);
+        packet.writeUInt32LE(1, 60);
+        packet.writeUInt32LE(jump, 64);
+        packet.writeUInt32LE(fighter.life, 68);
+        acceptCombatInput(fighter, packet, true, true, at, newer, shield, cast);
+        acceptJetpackInput(fighter, at, fighter.life, transform, fire, heading, newer, held);
+        return packet;
+    }
+    function frame(at, a, b) {
+        const packets = [input(left, at, a), input(right, at, b)];
+        advanceCombat(combat, at, event => hits.push(event));
+        return packets;
+    }
+    return { combat, left, right, frame, hits };
+}
+
+test('Jetpack counts three Cube sword deaths across environment deaths and recharges after use', () => {
+    const { frame, left, right, hits } = jetpackMatch();
+    let at = 100;
+    let jump = 0;
+    const knockOut = () => {
+        right.hp = 1;
+        frame(at, { jump: ++jump });
+        assert.equal(right.hp, 0);
+        at += 650;
+        frame(at++);
+    };
+    knockOut();
+    knockOut();
+    const [, victim] = frame(at);
+    reportEnvironmentDeath(right, victim, at, hit => hits.push(hit));
+    assert.equal(right.jetpack.swordDeaths, 2);
+    frame(at += 650);
+    at++;
+    knockOut();
+    knockOut();
+    assert.equal(right.jetpack.swordDeaths, 3);
+    right.hp = 2.5;
+    frame(at, undefined, { transform: 1 });
+    assert.ok(jetpackActive(right, at + 19_999));
+    assert.equal(right.jetpack.swordDeaths, 0);
+    frame(at += 20_000, undefined, { transform: 1 });
+    assert.equal(jetpackActive(right, at), false);
+    assert.equal(right.hp, 2.5);
+    assert.equal(left.hp, 4);
+    at++;
+    knockOut();
+    knockOut();
+    knockOut();
+    assert.equal(right.jetpack.swordDeaths, 3);
+});
+
+test('Jetpacks overlap independently, and Cube sword damage kills a Jetpack through its paused shield', () => {
+    const { frame, left, right, hits } = jetpackMatch();
+    left.jetpack.swordDeaths = right.jetpack.swordDeaths = 3;
+    frame(100, { transform: 1 });
+    frame(200, undefined, { transform: 1, shield: 1 });
+    assert.ok(jetpackActive(left, 200) && jetpackActive(right, 200));
+    assert.equal(shieldRemaining(right, 201), 0);
+    frame(201, { jump: 1 }, { jump: 1, shield: 2, cast: 1 });
+    assert.equal(hits.length, 0);
+    frame(20_101, { jump: 2 });
+    assert.equal(right.hp, 0);
+    assert.equal(hits.filter(hit => hit.lethal).length, 1);
+    assert.equal(right.jetpack.swordDeaths, 0);
+    frame(20_751);
+    assert.equal(right.hp, 4);
+    assert.equal(right.life, 1);
+    assert.equal(jetpackActive(right, 20_751), false);
+});
+
+test('Jetpack fireball survives the shooter and deals one heart with one shared impact', () => {
+    const { combat, frame, left, right, hits } = jetpackMatch({ distance: 200 });
+    left.jetpack.swordDeaths = 3;
+    frame(100, { transform: 1 });
+    frame(110, { fire: 1 });
+    frame(111, { fire: 2 });
+    assert.equal(combat.jetpackShots.length, 1);
+    const [shooter] = frame(115);
+    reportEnvironmentDeath(left, shooter, 115, hit => hits.push(hit));
+    frame(330);
+    assert.equal(right.hp, 3);
+    const [impact] = visibleJetpackShots(combat, 330);
+    assert.equal(impact.id, 1);
+    assert.equal(impact.burst, true);
+    assert.ok(Math.abs(impact.x - 478) < 1);
+    frame(420);
+    assert.equal(right.hp, 3);
+    assert.equal(hits.length, 2);
+});
+
+test('Jetpack fireball stops at the wall first and other Jetpacks take no fire damage', () => {
+    for (const obstacle of [false, true]) {
+        const terrain = obstacle ? [{ x: 400, y: 300, halfWidth: 15, halfHeight: 15, cos: 1, sin: 0 }] : [];
+        const { combat, frame, left, right, hits } = jetpackMatch({ distance: 200, terrain });
+        left.jetpack.swordDeaths = right.jetpack.swordDeaths = 3;
+        frame(100, { transform: 1 }, obstacle ? {} : { transform: 1 });
+        frame(110, { fire: 1 });
+        frame(300);
+        frame(360);
+        assert.equal(right.hp, 4);
+        assert.equal(hits.length, 0);
+        const [shot] = visibleJetpackShots(combat, 360);
+        assert.equal(Boolean(shot.burst), obstacle);
+        if (obstacle) assert.equal(shot.x, 378);
+        frame(1109, { fire: 2 });
+        assert.equal(combat.nextJetpackShot, 2);
+        frame(1110, { fire: 3 });
+        assert.equal(combat.nextJetpackShot, 3);
+    }
+});
+
+test('rapid Jetpack fire uses 200 ms boundaries and stops on release or a stale held input', () => {
+    const { combat, frame, left, hits } = jetpackMatch({ distance: 200, rapidFire: true });
+    left.jetpack.swordDeaths = 3;
+    frame(100, { transform: 1 });
+    frame(120, { held: true });
+    frame(319, { held: true, heading: Math.PI / 2 });
+    assert.equal(combat.nextJetpackShot, 2);
+    frame(320, { held: true, heading: Math.PI / 2 });
+    assert.equal(combat.nextJetpackShot, 3);
+    assert.equal(combat.jetpackShots[1].heading, Math.PI / 2);
+    frame(519, { held: true });
+    frame(520);
+    assert.equal(combat.nextJetpackShot, 3);
+    frame(540, { held: true, heading: Math.PI / 2 });
+    assert.equal(combat.nextJetpackShot, 4);
+    advanceCombat(combat, 740, hit => hits.push(hit));
+    assert.equal(combat.nextJetpackShot, 4);
+});
+
+test('rapid fire retains every projectile when both Jetpacks hold fire', () => {
+    const { combat, frame, left, right } = jetpackMatch({ distance: 200, rapidFire: true });
+    left.jetpack.swordDeaths = right.jetpack.swordDeaths = 3;
+    frame(100, { transform: 1 }, { transform: 1 });
+    const up = { held: true, heading: Math.PI / 2 };
+    for (let at = 110; at <= 1910; at += 10) frame(at, up, up);
+    assert.equal(visibleJetpackShots(combat, 1910).length, 20);
+    assert.equal(new Set(visibleJetpackShots(combat, 1910).map(shot => shot.id)).size, 20);
+});
+
+test('protocol 37 carries the extended rapid fire snapshot and rejects mixed protocol 36 peers', () => {
+    const rules = { ...equippedRoom, version: 37 };
+    const join = fixture();
+    const opened = join(host, 1, 0, rules);
+    assert.equal(join(guest, 1, 1, { ...rules, version: 36, room: opened.room }).phase, 7);
+    const send = startNetworkMatch(rules, 3);
+    send(host, 3055, { x: 4425, y: 285, fireHeld: true });
+    send(guest, 3056, { x: 4670, y: 285 });
+    const replies = send.tick(3068);
+    assert.equal(replies.length, 2);
+    assert.ok(replies.every(packet => packet.length === 976));
+    assert.equal(replies[0].readUInt32LE(400 + 23 * 24), 0);
+});
+
+test('protocol 37 relays each selected Cube and Jetpack together, with legacy and invalid replies safe', () => {
+    const send = startNetworkMatch({ ...equippedRoom, version: 37 }, 3);
+    const hostAppearance = 329 | (7 << 10) | (1 << 20);
+    const guestAppearance = 23 | (39 << 10);
+    send(host, 3055, { x: 4425, y: 285, icon: 329, jetpackAppearance: hostAppearance });
+    send(guest, 3056, { x: 4670, y: 285, icon: 23, jetpackAppearance: guestAppearance });
+    const [hostReply, guestReply] = send.tick(3068);
+    assert.equal(hostReply.readUInt32LE(372), guestAppearance);
+    assert.equal(guestReply.readUInt32LE(372), hostAppearance);
+    assert.equal(guestReply.readUInt32LE(48), 329);
+    // A turn can arrive while the player is still at the same coordinates.
+    const hostRight = hostAppearance ^ (1 << 20);
+    const guestLeft = guestAppearance ^ (1 << 20);
+    send(host, 3080, { x: 4425, y: 285, icon: 329, jetpackAppearance: hostRight, rotation: 17 });
+    send(guest, 3081, { x: 4670, y: 285, icon: 23, jetpackAppearance: guestLeft, rotation: -13, avatarFlags: 3 });
+    const [turnedHost, turnedGuest] = send.tick(3101);
+    assert.equal(turnedHost.readFloatLE(36), 4670);
+    assert.equal(turnedHost.readFloatLE(44), -13);
+    assert.equal(turnedHost.readUInt32LE(60), 3);
+    assert.equal(turnedHost.readUInt32LE(372), guestLeft);
+    assert.equal(turnedGuest.readFloatLE(36), 4425);
+    assert.equal(turnedGuest.readFloatLE(44), 17);
+    assert.equal(turnedGuest.readUInt32LE(372), hostRight);
+    send(host, 3120, { x: 4425, y: 285, icon: 329, jetpackAppearance: 329 | (1023 << 10) });
+    send(guest, 3121, { x: 4670, y: 285, icon: 23 });
+    const [legacy, invalid] = send.tick(3135);
+    assert.equal(legacy.readUInt32LE(372), 0);
+    assert.equal(invalid.readUInt32LE(372), 0);
+    assert.equal(invalid.readUInt32LE(48), 329);
+});
+
+test('protocol 36 sends Jetpack-sized snapshots and keeps trigger-only objects out of terrain', () => {
+    const rules = { ...equippedRoom, version: 36 };
+    const send = startNetworkMatch(rules, 3);
+    send(host, 3055, { x: 4425, y: 285, fireRequest: 1 });
+    send(guest, 3056, { x: 4670, y: 285 });
+    const snapshots = send.tick(3068);
+    assert.equal(snapshots.length, 2);
+    assert.ok(snapshots.every(packet => packet.length === 544));
+    assert.equal(snapshots[0].readUInt32LE(380), 1);
+    assert.equal(snapshots[0].readUInt32LE(384), 0);
+    assert.equal(snapshots[0].readUInt32LE(400), 0);
+    const terrain = [1, 2, 3].map(id => [...new Set(jetpackTerrainForMap(id).map(tile => tile.id))].sort((a, b) => a - b));
+    assert.deepEqual(terrain, [[1, 83], [1, 70, 71], [1, 8, 467, 918, 1705]]);
+});
+
+test('protocol 36 synchronizes a charged transformation, both fireball views, and the Jetpack knockout score', () => {
+    const send = startNetworkMatch({ ...equippedRoom, version: 36 }, 3);
+    let at = 3070;
+    let guestLife = 0;
+    let jump = 0;
+    function update(time, leftInput, rightInput) {
+        send(host, time, { x: 4700, y: 850, ...leftInput });
+        send(guest, time, { x: 4750, y: 850, life: guestLife, ...rightInput });
+        send.tick(time);
+        return send.tick(time + 20);
+    }
+    for (let charge = 1; charge <= 3; ++charge) {
+        for (let heart = 1; heart <= 4; ++heart) {
+            const [leftReply, rightReply] = update(at, { jump: ++jump });
+            assert.equal(rightReply.readUInt32LE(64), (4 - heart) * 2);
+            assert.equal(leftReply.readUInt32LE(88), charge - (heart === 4 ? 0 : 1));
+            at += 520;
+        }
+        at += 180;
+        const [, rightReply] = update(at);
+        guestLife = rightReply.readUInt32LE(72);
+        assert.equal(guestLife, charge);
+        assert.equal(rightReply.readUInt32LE(392), charge);
+        update(at += 60, {}, { x: 5295, y: 285 });
+        at += 60;
+    }
+    const [other, owner] = update(at, {}, { transformRequest: 1 });
+    assert.equal(owner.readUInt32LE(376), 1);
+    assert.equal(owner.readUInt32LE(392), 0);
+    assert.ok(owner.readUInt32LE(384) > 19_900);
+    assert.equal(owner.readUInt32LE(384), other.readUInt32LE(388));
+    const [first, second] = update(at += 60, {}, { fireRequest: 1, fireHeading: Math.PI });
+    assert.ok(first.readUInt32LE(400) > 0);
+    assert.deepEqual(first.subarray(400), second.subarray(400));
+    const [winner, knockedOut] = update(at += 120, { jump: ++jump });
+    assert.equal(knockedOut.readUInt32LE(64), 0);
+    assert.equal(knockedOut.readUInt32LE(384), 0);
+    assert.equal(knockedOut.readUInt32LE(392), 0);
+    assert.equal(winner.readUInt32LE(88), 4);
+    assert.equal(knockedOut.readUInt32LE(88), 4);
 });
 
 test('freeze anchors the victim for three seconds and discards actions while frozen', () => {

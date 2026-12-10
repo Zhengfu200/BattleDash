@@ -168,17 +168,37 @@ void FighterHud::init(CCNode* parent, SpawnSide side, CubeAppearance const& avat
         root->addChild(halfHearts[i]);
         halfHearts[i]->setVisible(false);
     }
+    goldHeart = CCSprite::createWithSpriteFrameName("d_heart01_001.png");
+    goldHeart->setScale(21.f / goldHeart->getContentSize().width);
+    goldHeart->setColor({255, 205, 77});
+    goldHeart->setPosition({sign * 39.f, 0.f});
+    goldHeart->setVisible(false);
+    root->addChild(goldHeart);
+    jetpackTimer = CCLabelBMFont::create("", "bigFont.fnt");
+    jetpackTimer->setColor({255, 221, 111});
+    jetpackTimer->setScale(0.46f);
+    jetpackTimer->setPosition({sign * 70.f, 0.f});
+    jetpackTimer->setVisible(false);
+    root->addChild(jetpackTimer);
 }
 
 void FighterHud::update(CCNode* parent, SpawnSide side, CCSize size, CubeAppearance const& avatar, FighterState const& fighter) {
     if (!root) init(parent, side, avatar);
     root->setPosition({side == SpawnSide::Left ? 25.f : size.width - 25.f, size.height - 23.f});
-    if (appearance != avatar) {
-        paintAvatar(icon, avatar);
+    auto const flying = fighter.jetpack();
+    if (appearance != avatar || displayedJetpack != flying) {
+        paintAvatar(icon, avatar, flying);
         appearance = avatar;
     }
-    if (displayedHealth == fighter.health && displayedLife == fighter.life) return;
-    bool const sameLife = displayedHealth.has_value() && displayedLife == fighter.life;
+    auto const seconds = fighter.jetpackSecondsLeft();
+    if (seconds != displayedJetpackSeconds) {
+        jetpackTimer->setString(fmt::format("{}s", seconds).c_str());
+        displayedJetpackSeconds = seconds;
+    }
+    goldHeart->setVisible(flying);
+    jetpackTimer->setVisible(flying);
+    if (displayedHealth == fighter.health && displayedLife == fighter.life && displayedJetpack == flying) return;
+    bool const sameLife = displayedHealth.has_value() && displayedLife == fighter.life && !displayedJetpack && !flying;
     if (!sameLife || fighter.health > *displayedHealth) fragments->removeAllChildrenWithCleanup(true);
     for (std::size_t i = 0; i < hearts.size(); ++i) {
         auto const halves = [i](std::uint32_t health) {
@@ -186,11 +206,12 @@ void FighterHud::update(CCNode* parent, SpawnSide side, CCSize size, CubeAppeara
         };
         int const remaining = halves(fighter.health);
         if (sameLife) breakHeart(hearts[i], fragments, remaining, halves(*displayedHealth));
-        hearts[i]->setVisible(remaining == 2);
-        halfHearts[i]->setVisible(remaining == 1);
+        hearts[i]->setVisible(!flying && remaining == 2);
+        halfHearts[i]->setVisible(!flying && remaining == 1);
     }
     displayedHealth = fighter.health;
     displayedLife = fighter.life;
+    displayedJetpack = flying;
 }
 
 void FighterHud::updateShield(SpawnSide side, float progress, bool visible) {

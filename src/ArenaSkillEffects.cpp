@@ -192,4 +192,69 @@ void EquippedCastView::update(EquippedCast const& cast, float age, float delta) 
     previousId = cast.id;
 }
 
+void JetpackEffects::init(CCNode* parent, int z) {
+    particles = CCDrawNode::create();
+    parent->addChild(particles, z);
+    for (auto*& projectile : projectiles) {
+        // The screenshot matches the rounded stock fireball and its color overlay.
+        projectile = makeEquippedSkillIcon(LobbySkill::Fireball, 27.f);
+        projectile->setVisible(false);
+        parent->addChild(projectile, z + 1);
+    }
+}
+
+void JetpackEffects::transform(bool local, CCPoint position) {
+    transformations[local ? 0 : 1] = {position, 0.50f};
+}
+
+void JetpackEffects::update(std::array<JetpackShot, JetpackShotSlots> const& shots, float age, float dt) {
+    if (!particles) return;
+    particles->clear();
+    auto const burst = [this](CCPoint origin, float progress, float size, float phase) {
+        float const fade = 1.f - progress;
+        float const radius = size * (0.16f + 0.84f * progress);
+        particles->drawCircle(origin, radius, {1.f, 0.39f, 0.07f, fade * 0.19f}, 1.2f,
+            {1.f, 0.74f, 0.27f, fade * 0.9f}, 24);
+        for (int i = 0; i < 14; ++i) {
+            auto const angle = 2.f * std::numbers::pi_v<float> * i / 14.f + phase;
+            CCPoint const direction{std::cos(angle), std::sin(angle)};
+            auto const point = origin + direction * (radius * (0.72f + (i % 4) * 0.14f));
+            particles->drawSegment(point, point + direction * (3.f + 5.f * fade), 0.7f + fade,
+                {1.f, 0.41f + (i % 3) * 0.19f, 0.10f + fade * 0.30f, fade});
+        }
+    };
+    for (auto& transformation : transformations) {
+        if (transformation.remaining <= 0.f) continue;
+        auto const progress = 1.f - transformation.remaining * 2.f;
+        burst(transformation.origin, progress, 43.f, progress * 1.4f);
+        transformation.remaining -= dt;
+    }
+    for (std::size_t i = 0; i < shots.size(); ++i) {
+        auto const& shot = shots[i];
+        auto* sprite = projectiles[i];
+        float const remaining = shot.remainingMs * 0.001f - age;
+        sprite->setVisible(shot.id && !shot.impact && remaining > 0.f);
+        if (!shot.id || remaining <= 0.f) continue;
+        CCPoint const origin{shot.x, shot.y};
+        if (shot.impact) {
+            burst(origin, 1.f - remaining / (JetpackShotImpactMs * 0.001f), 29.f, shot.heading);
+            continue;
+        }
+        CCPoint const direction{std::cos(shot.heading), std::sin(shot.heading)};
+        CCPoint const cross{-direction.y, direction.x};
+        auto const position = origin + direction * (JetpackShotSpeed * std::min(age, 0.034f));
+        auto const flight = JetpackShotFlightMs * 0.001f - remaining;
+        sprite->setPosition(position);
+        sprite->setRotation(flight * 520.f);
+        particles->drawDot(position, 13.f, {1.f, 0.32f, 0.06f, 0.23f});
+        for (int spark = 0; spark < 11; ++spark) {
+            float const tail = std::fmod(flight * 4.f + spark / 11.f, 1.f);
+            float const fade = 1.f - tail;
+            auto const point = position - direction * (8.f + tail * 37.f) +
+                cross * (std::sin(flight * 16.f + spark * 2.4f) * (2.f + tail * 7.f));
+            particles->drawDot(point, 0.5f + fade * 2.5f, {1.f, 0.16f + fade * 0.75f, 0.04f + fade * 0.41f, fade});
+        }
+    }
+}
+
 } // namespace battledash

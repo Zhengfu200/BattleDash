@@ -45,11 +45,21 @@ const spike = { left: 304, right: 356, bottom: 210, top: 242 };
 const spikeCooldownMs = 850;
 // A portal crosses the arena between snapshots. There is no intermediate path to sweep.
 const teleportDistance = 150;
+export const jetpackDurationMs = 20_000;
+export const jetpackShotCooldownMs = 200;
+const singleFireCooldownMs = 1000;
+const heldFireTimeoutMs = 150;
+export const jetpackShotSpeed = 0.9;
+const jetpackFlightMs = 2000;
+const jetpackImpactMs = 350;
+const jetpackShotRadius = 7;
 
 export function createCombat(hasFloorSpike = false, spawns = defaultSpawns, persistentLaser = false,
-    rebalancedSkills = false, dashDamage = false, speedDisarms = false, bombTerrain = [], timedCombat = 0) {
+    rebalancedSkills = false, dashDamage = false, speedDisarms = false, bombTerrain = [], timedCombat = 0,
+    jetpackEnabled = false, jetpackTerrain = bombTerrain, rapidFire = false) {
     return {
         hasFloorSpike, persistentLaser, rebalancedSkills, dashDamage, bombTerrain, timedCombat, updatedAt: null, skillDrawAt: null,
+        jetpackTerrain, jetpackShots: [], nextJetpackShot: 1,
         fighters: spawns.map(([spawnX, spawnY], side) => ({
             spawnX, spawnY,
             side, hp: maxHealth, life: 0, confirmedLife: false, speedDisarms,
@@ -60,6 +70,9 @@ export function createCombat(hasFloorSpike = false, spawns = defaultSpawns, pers
             lastJump: 0, pose: null, previousPose: null,
             touchingSpike: false, spikeReadyAt: 0, dashContact: false, dashThrough: -Infinity,
             history: timedCombat ? [] : null, poseGeneration: 0,
+            jetpack: jetpackEnabled ? { swordDeaths: 0, from: Infinity, until: 0, shotReadyAt: 0,
+                shotCooldownMs: rapidFire ? jetpackShotCooldownMs : singleFireCooldownMs,
+                transformAck: 0, fireAck: 0, pendingTransform: null, pendingShot: null, heldShot: null } : null,
         })),
     };
 }
@@ -75,11 +88,33 @@ export function grantSkills(combat, at, drawSkill) {
 
 function skillAt(fighter, at) {
     const { skill } = fighter;
-    return skill && at >= skill.at && at < skill.until ? skill.kind : arenaSkill.none;
+    return skill && !jetpackActive(fighter, at) && at >= skill.at && at < skill.until ? skill.kind : arenaSkill.none;
 }
 
 function attacksDisabled(fighter, at) {
-    return fighter.speedDisarms && skillAt(fighter, at) === arenaSkill.superSpeed;
+    return jetpackActive(fighter, at) || fighter.speedDisarms && skillAt(fighter, at) === arenaSkill.superSpeed;
+}
+
+export function jetpackActive(fighter, at) {
+    const jetpack = fighter.jetpack;
+    return !!jetpack && at >= jetpack.from && at < jetpack.until;
+}
+
+export function acceptJetpackInput(fighter, now, life, transform, fire, heading, isNewer, held = false) {
+    const state = fighter.jetpack;
+    if (!state) return;
+    const newTransform = transform !== 0 && isNewer(transform, state.transformAck);
+    const newFire = fire !== 0 && isNewer(fire, state.fireAck);
+    if (newTransform) state.transformAck = transform;
+    if (newFire) state.fireAck = fire;
+    state.heldShot = null;
+    if (!fighter.hp || !fighter.confirmedLife || !fighter.pose || fighter.life !== life || frozenAt(fighter, now)) return;
+    if (newTransform && state.swordDeaths === 3 && !jetpackActive(fighter, now)) state.pendingTransform ??= now;
+    if (!jetpackActive(fighter, now) || !(Math.abs(heading) <= Math.PI + 1e-6)) return;
+    if (held && state.shotCooldownMs === jetpackShotCooldownMs) state.heldShot = { heading, at: now };
+    if (newFire && now >= state.shotReadyAt) {
+        state.pendingShot ??= { heading, at: now };
+    }
 }
 
 export function activeSkill(fighter, now) {
@@ -122,12 +157,13 @@ export function acceptCombatInput(fighter, packet, loaded, playing, now, isNewer
     if (visible && newJump && !attacksDisabled(fighter, now) && !swingRemaining(fighter, now)) {
         fighter.swingAt = now;
     }
-    if (visible && newShield && now >= fighter.shieldReadyAt) {
+    if (visible && newShield && !jetpackActive(fighter, now) && now >= fighter.shieldReadyAt) {
         fighter.shieldAt = now;
         fighter.shieldUntil = now + shieldDurationMs;
         fighter.shieldReadyAt = now + shieldCooldownMs;
     }
-    if (visible && newCast && fighter.equipped && now >= fighter.castReadyAt) fighter.pendingCast = castRequest;
+    if (visible && newCast && fighter.equipped && !jetpackActive(fighter, now) &&
+        now >= fighter.castReadyAt) fighter.pendingCast = castRequest;
 }
 
 function rememberPose(fighter, at) {
@@ -196,7 +232,7 @@ function swingStartAt(fighter, at) {
 }
 
 export function shieldRemaining(fighter, now) {
-    return Math.max(0, Math.ceil(fighter.shieldUntil - now));
+    return jetpackActive(fighter, now) ? 0 : Math.max(0, Math.ceil(fighter.shieldUntil - now));
 }
 
 export function shieldCooldownRemaining(fighter, now) {
@@ -297,7 +333,7 @@ function collectBladeHits(attacker, target, from, now, hits, longBladeScale, tim
             const contact = radialContact(origin, impact, angle, bladeStart, tip, halfSize);
             if (!contact) continue;
             attacker.hitBladeMask |= bit;
-            hits.push({ at, impact, contact, target, damage: dual ? 2 : 1 });
+            hits.push({ at, impact, contact, target, damage: dual ? 2 : 1, sword: true });
             if (!quad) break;
         }
     }
@@ -386,7 +422,7 @@ function bombPosition(cast, at) {
     };
 }
 
-function bombTerrainEntry(terrain, start, end) {
+function terrainEntry(terrain, start, end, radius) {
     let earliest = Infinity;
     for (const tile of terrain) {
         const local = ({ x, y }) => {
@@ -396,12 +432,121 @@ function bombTerrainEntry(terrain, start, end) {
         };
         const [x0, y0] = local(start);
         const [x1, y1] = local(end);
-        const width = tile.halfWidth + bombRadius;
-        const height = tile.halfHeight + bombRadius;
-        const entry = boxEntry([[x0, x1, -width, width], [y0, y1, -height, height]]);
+        const width = tile.halfWidth + radius;
+        const height = tile.halfHeight + radius;
+        const entry = tile.round
+            ? ellipseEntry(x0 / width, y0 / height, x1 / width, y1 / height)
+            : boxEntry([[x0, x1, -width, width], [y0, y1, -height, height]]);
         if (entry !== null) earliest = Math.min(earliest, entry);
     }
     return earliest;
+}
+
+function ellipseEntry(x0, y0, x1, y1) {
+    const c = x0 * x0 + y0 * y0 - 1;
+    if (c <= 0) return 0;
+    const dx = x1 - x0, dy = y1 - y0;
+    const a = dx * dx + dy * dy;
+    const b = x0 * dx + y0 * dy;
+    const discriminant = b * b - a * c;
+    if (a === 0 || discriminant < 0) return null;
+    const entry = (-b - Math.sqrt(discriminant)) / a;
+    return entry >= 0 && entry <= 1 ? entry : null;
+}
+
+function jetpackShotPoint(shot, at) {
+    const age = at - shot.at;
+    return { x: shot.x + shot.vx * age, y: shot.y + shot.vy * age };
+}
+
+export function visibleJetpackShots(combat, now) {
+    return combat.jetpackShots.flatMap(shot => {
+        if (shot.impact) {
+            const remaining = Math.ceil(shot.impact.at + jetpackImpactMs - now);
+            return remaining > 0 ? [{ ...shot.impact, id: shot.id, heading: shot.heading, remaining, burst: true }] : [];
+        }
+        const remaining = Math.ceil(shot.expires - now);
+        return remaining > 0 ? [{ ...jetpackShotPoint(shot, now), id: shot.id, heading: shot.heading, remaining }] : [];
+    });
+}
+
+function advanceJetpackShots(combat, now, hits) {
+    for (const shot of combat.jetpackShots) {
+        if (shot.impact) continue;
+        const target = combat.fighters[1 - shot.side];
+        const last = Math.min(now, shot.expires, shot.terrainAt);
+        while (target.hp && target.confirmedLife && shot.updatedAt < last) {
+            const at = shot.updatedAt;
+            const mode = target.jetpack;
+            const boundary = [mode.from, mode.until].filter(time => time > at);
+            const next = Math.min(last, at + sweepStepMs, ...boundary);
+            shot.updatedAt = next;
+            if (jetpackActive(target, at)) continue;
+            const p0 = historicalPose(target, at);
+            if (!p0) continue;
+            let p1 = historicalPose(target, next) ?? p0;
+            if (p1.teleported && p1.at > at) p1 = p0;
+            const start = jetpackShotPoint(shot, at);
+            const end = jetpackShotPoint(shot, next);
+            const angle = p0.rotation * degreesToRadians;
+            const cos = Math.cos(angle);
+            const sin = Math.sin(angle);
+            const x0 = start.x - p0.x, y0 = start.y - p0.y;
+            const x1 = end.x - p1.x, y1 = end.y - p1.y;
+            const r = jetpackShotRadius + halfCube * (skillAt(target, at) === arenaSkill.miniCube ? miniCubeScale : 1);
+            const entry = boxEntry([
+                [x0 * cos + y0 * sin, x1 * cos + y1 * sin, -r, r],
+                [y0 * cos - x0 * sin, y1 * cos - x1 * sin, -r, r],
+            ]);
+            if (entry === null) continue;
+            const hitAt = at + (next - at) * entry;
+            if (hitAt >= shot.terrainAt || jetpackActive(target, hitAt)) continue;
+            const contact = jetpackShotPoint(shot, hitAt);
+            shot.impact = { ...contact, at: hitAt };
+            hits.push({ at: hitAt, impact: historicalPose(target, hitAt) ?? p0,
+                contact, target, damage: 1, jetpackShot: true });
+            break;
+        }
+        shot.updatedAt = last;
+        if (!shot.impact && shot.terrainAt <= now) {
+            shot.impact = { ...jetpackShotPoint(shot, shot.terrainAt), at: shot.terrainAt };
+        }
+    }
+    combat.jetpackShots = combat.jetpackShots.filter(shot =>
+        now < (shot.impact ? shot.impact.at + jetpackImpactMs : shot.expires));
+}
+
+function applyJetpackInput(combat, fighter, now) {
+    const state = fighter.jetpack;
+    if (!state) return;
+    const transform = state.pendingTransform !== null && state.pendingTransform <= now;
+    const queuedShot = state.pendingShot?.at <= now ? state.pendingShot : null;
+    const heldShot = state.heldShot && state.heldShot.at <= now && now - state.heldShot.at < heldFireTimeoutMs
+        ? state.heldShot : null;
+    if (transform) state.pendingTransform = null;
+    if (queuedShot) state.pendingShot = null;
+    if (!fighter.hp || !fighter.confirmedLife || !fighter.pose || frozenAt(fighter, now) ||
+        now - fighter.pose.at > maxPoseAgeMs) return;
+    if (transform && state.swordDeaths === 3 && !jetpackActive(fighter, now)) {
+        state.swordDeaths = 0;
+        state.from = now;
+        state.until = now + jetpackDurationMs;
+        state.shotReadyAt = now;
+        fighter.swingAt = null;
+        fighter.pendingCast = 0;
+    }
+    const aim = heldShot ?? queuedShot;
+    // Avoid an extra tick when floating-point tick times differ by less than a nanosecond.
+    if (!aim || !jetpackActive(fighter, now) || now + 1e-6 < state.shotReadyAt) return;
+    state.shotReadyAt = now + state.shotCooldownMs;
+    const { x, y } = fighter.pose;
+    const { heading } = aim;
+    const shot = { id: combat.nextJetpackShot++, side: fighter.side, x, y, heading,
+        vx: Math.cos(heading) * jetpackShotSpeed, vy: Math.sin(heading) * jetpackShotSpeed,
+        at: now, updatedAt: now, expires: now + jetpackFlightMs };
+    const entry = terrainEntry(combat.jetpackTerrain, shot, jetpackShotPoint(shot, shot.expires), jetpackShotRadius);
+    shot.terrainAt = now + entry * jetpackFlightMs;
+    combat.jetpackShots.push(shot);
 }
 
 function advanceBomb(cast, target, terrain, from, now, hits) {
@@ -412,7 +557,7 @@ function advanceBomb(cast, target, terrain, from, now, hits) {
     while (at < end) {
         const next = Math.min(end, at + sweepStepMs);
         const position = bombPosition(cast, next);
-        const entry = bombTerrainEntry(terrain, start, position);
+        const entry = terrainEntry(terrain, start, position, bombRadius);
         if (Number.isFinite(entry)) {
             const contactAt = at + (next - at) * entry;
             const contact = bombPosition(cast, contactAt);
@@ -522,6 +667,12 @@ function defeat(target, now) {
     target.dashContact = false;
     target.dashThrough = -Infinity;
     target.freeze = null;
+    if (target.jetpack) {
+        target.jetpack.until = Math.min(target.jetpack.until, now);
+        target.jetpack.pendingTransform = null;
+        target.jetpack.pendingShot = null;
+        target.jetpack.heldShot = null;
+    }
 }
 
 export function reportEnvironmentDeath(fighter, packet, now, onHit) {
@@ -678,13 +829,14 @@ export function advanceCombat(combat, now, onHit) {
     }
     advanceCast(left.cast, right, from, now, hits, combat.bombTerrain, timedPose);
     advanceCast(right.cast, left, from, now, hits, combat.bombTerrain, timedPose);
+    if (combat.jetpackShots.length) advanceJetpackShots(combat, now, hits);
     // Resolve the draw between contacts on either side of the refresh boundary.
     const healAt = combat.skillDrawAt;
     const applyHeals = () => {
         for (const fighter of combat.fighters) {
             if (!fighter.skill?.healPending) continue;
             fighter.skill.healPending = false;
-            if (fighter.hp > 0) fighter.hp = maxHealth;
+            if (fighter.hp > 0 && !jetpackActive(fighter, healAt)) fighter.hp = maxHealth;
         }
     };
     let healPending = combat.fighters.some(fighter => fighter.skill?.healPending);
@@ -696,10 +848,13 @@ export function advanceCombat(combat, now, onHit) {
         }
         const target = hit.target;
         const attacker = combat.fighters[1 - target.side];
-        if (!target.hp || (!hit.cast && (defeatedAt[attacker.side] < hit.at || frozenAt(attacker, hit.at)))) return;
+        if (!target.hp || (!hit.cast && !hit.jetpackShot &&
+            (defeatedAt[attacker.side] < hit.at || frozenAt(attacker, hit.at)))) return;
+        const flying = jetpackActive(target, hit.at);
+        if (hit.jetpackShot && flying) return;
         if (hit.cast) hit.cast.contacted = true;
         const invincible = skillAt(target, hit.at) === arenaSkill.invincibleShield;
-        const manualBlock = !invincible && target.shieldAt !== null &&
+        const manualBlock = !flying && !invincible && target.shieldAt !== null &&
             hit.at >= target.shieldAt && hit.at < target.shieldUntil;
         const blocked = invincible || manualBlock;
         if (manualBlock) {
@@ -715,14 +870,25 @@ export function advanceCombat(combat, now, onHit) {
             return;
         }
         if (!blocked) {
-            applyDamage(target, now, hit.damage);
-            if (!target.hp) defeatedAt[target.side] = hit.at;
+            applyDamage(target, now, flying ? target.hp : hit.damage);
+            if (!target.hp) {
+                defeatedAt[target.side] = hit.at;
+                if (hit.sword && !flying && target.jetpack) {
+                    target.jetpack.swordDeaths = Math.min(3, target.jetpack.swordDeaths + 1);
+                }
+            }
         }
         const { x, y } = blocked ? hit.contact : hit.impact;
         onHit?.({ x, y, victim: target.side, life: target.life, lethal: target.hp === 0, blocked });
     };
     hits.sort((a, b) => a.at - b.at).forEach(resolveHit);
     hits.length = 0;
+    if (healPending && healAt <= now) {
+        applyHeals();
+        healPending = false;
+    }
+    applyJetpackInput(combat, left, now);
+    applyJetpackInput(combat, right, now);
     launchCast(left, right, now, hits, combat);
     launchCast(right, left, now, hits, combat);
     hits.forEach(resolveHit);

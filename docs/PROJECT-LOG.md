@@ -2,7 +2,7 @@
 
 ## 当前交接（2026-12-10）
 
-**当前 GitHub 发布版本为 v0.30.0，联机协议 35。** 目标环境为 Windows x64、Geometry Dash 2.2091、Geode 6.1.0。隔离房主和客机均已启动并加载发布包。游戏内功能仍待开发者实机验收。 [GitHub Release](https://github.com/Zhengfu200/BattleDash/releases/tag/v0.30.0)
+**安装包版本为 v0.31.4，联机协议 37。** 目标环境为 Windows x64、Geometry Dash 2.2091、Geode 6.1.0。隔离房主和客机已确认加载本次构建。Jetpack 朝向修复待开发者实机复验。 [GitHub Release](https://github.com/Zhengfu200/BattleDash/releases/tag/v0.31.4)
 
 | 任务 | 当前行为 |
 | --- | --- |
@@ -13,12 +13,13 @@
 | Bomb | 按 E 朝对手一侧抛掷，撞上已映射地形时引爆。爆炸半径 48 个游戏单位，范围内的对手扣 1 颗心，护盾可格挡。双端同步火光、冲击环和飞散粒子。 |
 | Super Speed | 持续 15 秒，水平移动速度翻倍。角色循环变色并产生彩虹拖尾，剑隐藏，挥剑及主动施放禁用。冲撞每次扣半颗心，贴住只结算一次，分开后可再次命中。 |
 | Invisible 与位置指示 | 隐形持续 10 秒，角色隐藏，剑仍可见并可攻击。对手离开视野时，屏幕边缘以方块图标指示方向。隐形期间隐藏位置指示。 |
+| Jetpack | 累计三次对方 Cube 剑杀后按 X 变身 20 秒。鼠标瞄准，按住右键每 0.2 秒发射一颗火球。双端同步载具、乘坐的 Cube 和朝向。 |
 
 ### 实现与验证
 
 - 对局规则在 `server/arena-combat.mjs`，房间与协议在 `server/arena-room.mjs` 和 `src/MatchClientSync.cpp`，竞技场对局由 `src/Arena.cpp` 协调，HUD 与特效分别在 `src/ArenaHud.cpp` 和各 `src/Arena*Effects.cpp`。炸弹判定的地形盒由 `server/bomb-terrain.mjs` 从三张随包地图解析，覆盖已映射的方块、平台和尖刺。
-- v0.30.0 的 Node.js 回归通过 85 项，跳过 1 项需原始 Arena 91 文件的可选复核。Windows Release 构建成功并核对 DLL 和 14 份资源。构建包、两端安装包和 GitHub 附件的 SHA-256 均为 `97BB7205ACD074DE2A3B4719765783DFEFAF0EE499201523B67F82F3EC08A18B`。
-- 安装包位于 `build/windows-2.2091/battledash.multiplayer.geode`。房主与客机启动日志分别为 `Geode 2026-12-10 14.58.31.log` 和 `Geode 2026-12-10 14.58.32.log`，均确认加载 v0.30.0。游戏内实机结果以开发者确认为准。
+- v0.31.4 的 Node.js 回归通过 95 项，跳过 1 项需原始 Arena 91 文件的可选复核。Windows Release 构建成功并核对 DLL 和 14 份资源。构建包和两端安装包的 SHA-256 均为 `96699099AB659DEB1968D5D89EAE2143453D5101D10CF93278E8CEFB44799AE6`。
+- 安装包位于 `build/windows-2.2091/battledash.multiplayer.geode`。房主与客机启动日志分别为 `Geode 2026-12-10 17.42.33.log` 和 `Geode 2026-12-10 17.42.34.log`，均确认加载 v0.31.4。游戏内实机结果以开发者确认为准。
 - 后续按 [开发工作流](DEVELOPMENT-WORKFLOW.md) 测试、构建、部署并依次启动隔离房主和客机。构建临时文件与下载缓存在 D 盘，外网请求沿用系统代理。同机联机使用 `127.0.0.1`。完整对局、双机 LAN 和延迟指标待验收。
 
 <details>
@@ -533,3 +534,40 @@ BattleDash `v0.15.0` 面向 Windows x64、Geometry Dash `2.2091` 和 Geode `6.1.
 - 源码已推送至 `Zhengfu200/BattleDash` 的 `main`。GitHub 标签 `v0.30.0` 指向发布提交 `1f58ac0`，安装文档指向新版下载。 [发布提交](https://github.com/Zhengfu200/BattleDash/commit/1f58ac0ad3008f3279d9e555fc297c82ebce1169)
 - 发布提交的 GitHub CI 已通过，本地回归 85 项通过并跳过 1 项可选复核。GitHub 已将 v0.30.0 标为 Latest，附件 `battledash.multiplayer.geode` 为 38,179,266 字节，服务端报告的 SHA-256 与隔离双开使用的构建包一致。 [GitHub CI](https://github.com/Zhengfu200/BattleDash/actions/runs/48492678142) · [GitHub Release](https://github.com/Zhengfu200/BattleDash/releases/tag/v0.30.0)
 - 发布说明记录了自动化、构建和双端加载结果。完整对局、双机 LAN 和端到端延迟待开发者验收。
+
+## 2026-12-10｜v0.31.0 Jetpack 变身与双开交接
+
+- 实现累计三次对方 Cube 剑杀后按 `X` 变身。其他死因保留进度，机会最多持有一次，使用后可重新累计。双方可同时变身并独立计时，20 秒到期后在当前位置恢复 Cube 和原血量。Jetpack 使用独立金心，受到 Cube 的有效伤害即死亡，对方得 1 分，随后按现有规则满血 Cube 重生。
+- 协议 36 沿用 376 字节快照前缀，扩展到 544 字节，传输变身与发射请求、形态时限和火球位置。中继确认 1 秒发射间隔、首个碰撞及伤害。火球以每秒 900 游戏单位飞行，最长 2 秒，命中对手 Cube 扣 1 颗心，发射者到期或阵亡后仍继续飞行。协议 35 的报文尺寸保持 376 字节。
+- 从本机原版图集核对出截图对应的 `fireball_01_001.png` 和 `fireball_01_color_001.png`，运行时沿用这两个帧并叠加橙黄火光和火星。三张图按实际使用的对象 ID 审核火球地形碰撞，补入 Arena 91 的轮廓块、锯片及动画危险物，并排除装饰和触发器。锯片和动画危险物使用服务器端静态碰撞体，精确边缘表现待实机验收。 [对象类型与尺寸目录](https://github.com/TalhaMudo/GDBuilderAI/blob/main/mcp/src/data/objects.json)
+- 相关文件为 `src/Arena.cpp`、`src/ArenaAppearance.*`、`src/ArenaAvatarEffects.*`、`src/ArenaHud.*`、`src/ArenaSkillEffects.*`、`src/MatchClient*`、`src/ArenaLevel.hpp`、`server/arena-combat.mjs`、`server/arena-room.mjs`、`server/arena-room.test.mjs`、`server/bomb-terrain.mjs` 和 `mod.json`。
+- Node.js 回归通过 91 项，1 项因未提供 Arena 91 原始文件跳过。新增 6 项覆盖重复解锁、非剑杀死亡保留进度、双人独立计时、一击死亡、火球续存与遮挡、冷却和协议同步。Windows Release 编译、链接、打包通过。核对包内 DLL、清单及 14 份资源，中继脚本与源码一致。构建包与两端安装包的 SHA-256 均为 `D7F025DD11245D340C99A9D3D5E1BF7189A734B05A4255766E2DCC674E947DFD`。
+- 隔离房主 PID 37568 和客机 PID 36792 的窗口均可响应，`Geode 2026-12-10 16.57.32.log` 与 `Geode 2026-12-10 16.58.25.log` 确认加载 v0.31.0 并启用 BattleDash 主菜单钩子。建房、加入、选图、准备、开局、原版飞行及镜头、双端 HUD、火球手感和三图碰撞、伤害、计分、复活与重赛均待开发者实机验收。
+
+## 2026-12-10｜v0.31.1 修复 Jetpack 变身位置
+
+- 开发者在 v0.31.0 实机验收时发现，按 `X` 后 Jetpack 被移到地图外。核对 Geometry Dash 2.2091 的碰撞流程，飞行形态会在自由飞行关闭时受到原版传送门的纵向边界约束，变身时写回 Cube 坐标后仍会在下一次碰撞检查中被修正。 [原版碰撞检查](https://gd.tcbot.pro/2.2091/win/GeometryDash.exe/broma/fn/GJBaseGameLayer::checkCollisions)
+- `src/Arena.cpp` 在进入 Jetpack 前保存当前自由飞行设置并打开原生自由飞行，切换后将位置写回平台物理和显示坐标。到期退出变身或阵亡恢复 Cube 时恢复此前的设置。`mod.json` 更新至 v0.31.1，联机继续使用协议 36。
+- Node.js 回归通过 91 项，1 项可选原图复核因未提供 Arena 91 原始文件跳过。`git diff --check` 和 Windows Release 包构建通过，核对清单、DLL 和 14 项资源。构建包及两端安装包的 SHA-256 均为 `51DC3913D3F9AB0576AE8AAB6D81D750DF4222FB00BA4E673C4682633C8F50B7`。
+- 隔离房主 PID 29908、客机 PID 28308 均可响应。两端 `Geode 2026-12-10 17.05.40.log` 和 `Geode 2026-12-10 17.05.41.log` 确认加载 v0.31.1 并启用主菜单钩子。待开发者复验按 `X` 时的双端位置、自由飞行、到期原地恢复及阵亡后重生。
+
+## 2026-12-10｜v0.31.2 Jetpack 火球连发
+
+- 按住右键连续朝当前准心发射，单击仍可发射一发。中继按 200 毫秒间隔结算。松键、窗口失焦或暂停时客户端撤回连发意图，持续按下信号在中继收到最后一次有效输入 150 毫秒后失效。已发射火球继续按原规则飞行。
+- 协议 37 保留协议 36 的字段布局，使用 976 字节报文传输按住状态，并将快照容量从 6 个弹体或碰撞特效扩大到 24 个。协议 36 保留 544 字节报文和 1 秒单发规则。相关文件为 `src/Arena.cpp`、`src/ArenaLevel.hpp`、`src/MatchClient*`、`server/arena-room.mjs`、`server/arena-combat.mjs`、`server/arena-room.test.mjs` 和 `mod.json`。
+- Node.js 回归通过 94 项，1 项可选 Arena 91 原图复核跳过。新增 3 项覆盖 200 毫秒边界、松键与输入过期、双方同时连发的弹体保留，以及协议 37 快照和混用版本处理。增量构建因本机 Ninja 的 MSVC 头文件依赖记录缺失而链接失败，清理并重编构建目标后 Windows Release 编译、链接及打包通过。核对 DLL、清单及 14 项资源，构建包与两端安装包 SHA-256 均为 `07ABE73A34481392428A8842F7642F3F58B71833A50359DCC3E4CF849E78B19D`。
+- 隔离房主 PID 13624 和客机 PID 17948 均可响应。两端 `Geode 2026-12-10 17.17.52.log` 和 `Geode 2026-12-10 17.17.54.log` 确认加载 v0.31.2。待开发者实机验收按住右键连发、松键停射、移动准心和双端弹道同步。
+
+## 2026-12-10｜v0.31.3 修复远端 Jetpack 缺少 Cube
+
+- 开发者截图显示原生本地 Jetpack 带有 Cube，远端场景只绘制 Jetpack 外壳。`src/Arena.cpp` 为远端玩家增加单独的 Cube 图层，按原版 Jetpack 的 0.6 比例和局部坐标 (6, 4) 放置，沿用玩家配色、发光和载具的翻转、旋转、可见性。变回 Cube 后隐藏额外图层。
+- `src/MatchClient.*`、`src/MatchClientSync.cpp` 和 `server/arena-room.mjs` 通过协议 37 的预留字段同步两个图标编号和水平朝向，报文仍为 976 字节。旧中继缺少外观字段时，客户端使用上次可见的 Cube 图标和原有的 Jetpack 图标字段。`mod.json` 更新至 v0.31.3。
+- Node.js 回归通过 95 项，1 项可选 Arena 91 原图复核跳过。`server/arena-room.test.mjs` 新增双向图标和朝向同步、旧字段为空及非法图标编号的覆盖。`git diff --check`、Windows Release 洁净重编译和打包通过，核对 DLL、清单与 14 项资源。构建包和两端安装包的 SHA-256 均为 `F9046CDE769D08908DED7FB273F82B30392D13FA4A5B2FE87BC36DA0DF175BEC`。
+- 隔离房主 PID 29528 和客机 PID 41272 均可响应，`Geode 2026-12-10 17.28.52.log` 与 `Geode 2026-12-10 17.28.54.log` 确认加载 v0.31.3。待开发者复验双方使用不同 Cube 图标时的乘坐位置、转向、倒置，以及到期和阵亡后的图层清理。
+
+## 2026-12-10｜v0.31.4 同步 Jetpack 的实际朝向
+
+- 开发者截图显示本机 Jetpack 转向后，对端仍朝另一方向。核对 Geometry Dash 2.2091 的 `PlayerObject::doReversePlayer`，平台模式转向更新玩家的左右朝向并翻转其角色节点，载具贴图自身的翻转标记不会同步变化。 `src/Arena.cpp` 改为读取原版平台模式朝向，同时镜像远端 Jetpack 和乘坐的 Cube。
+- `src/MatchClient.*` 和 `src/MatchClientSync.cpp` 将位置、朝向、倾角和重力方向放进同一份远端姿态快照。转向或倒置时切换到新姿态的角度，避免跨两个朝向插值。变身与恢复时清除上一形态的插值样本，Jetpack 绘制直接使用已经插值的姿态。`mod.json` 更新至 v0.31.4，继续使用 976 字节的协议 37 报文。
+- `server/arena-room.test.mjs` 扩展双向外观回归，验证两端在坐标相同的连续输入下仍能收到新朝向、倾角和倒置状态。Node.js 回归通过 95 项，1 项可选 Arena 91 原图复核跳过。`git diff --check`、Windows Release 洁净重编译和打包通过，核对 DLL、清单与 14 项资源。构建包及两端安装包 SHA-256 均为 `96699099AB659DEB1968D5D89EAE2143453D5101D10CF93278E8CEFB44799AE6`。
+- 两端首次启动均确认加载，随后进程退出，未生成新的 Geode 崩溃日志。重新启动后隔离房主 PID 19776 和客机 PID 24284 均可响应，`Geode 2026-12-10 17.42.33.log` 和 `Geode 2026-12-10 17.42.34.log` 确认加载 v0.31.4。待开发者分别操作房主和客机，实机复验左右转向、急转、倾角、倒置和形态切换。

@@ -17,7 +17,7 @@ struct ArenaPortal {
     cocos2d::ccColor3B color;
 };
 
-inline constexpr int ArenaVersion = SnapshotArenaVersion;
+inline constexpr int ArenaVersion = RapidFireArenaVersion;
 
 cocos2d::CCPoint spawnPosition(SpawnSide side);
 cocos2d::CCPoint classicCameraCenter();
