@@ -2,7 +2,7 @@
 
 ## 当前交接（2026-12-10）
 
-**安装包版本为 v0.31.4，联机协议 37。** 目标环境为 Windows x64、Geometry Dash 2.2091、Geode 6.1.0。隔离房主和客机已确认加载本次构建。Jetpack 朝向修复待开发者实机复验。 [GitHub Release](https://github.com/Zhengfu200/BattleDash/releases/tag/v0.31.4)
+**当前 GitHub 发布版本为 v0.31.4，联机协议 37。** 目标环境为 Windows x64、Geometry Dash 2.2091、Geode 6.1.0。隔离房主和客机已确认加载本次构建。Jetpack 朝向修复待开发者实机复验。 [GitHub Release](https://github.com/Zhengfu200/BattleDash/releases/tag/v0.31.4)
 
 | 任务 | 当前行为 |
 | --- | --- |
@@ -571,3 +571,9 @@ BattleDash `v0.15.0` 面向 Windows x64、Geometry Dash `2.2091` 和 Geode `6.1.
 - `src/MatchClient.*` 和 `src/MatchClientSync.cpp` 将位置、朝向、倾角和重力方向放进同一份远端姿态快照。转向或倒置时切换到新姿态的角度，避免跨两个朝向插值。变身与恢复时清除上一形态的插值样本，Jetpack 绘制直接使用已经插值的姿态。`mod.json` 更新至 v0.31.4，继续使用 976 字节的协议 37 报文。
 - `server/arena-room.test.mjs` 扩展双向外观回归，验证两端在坐标相同的连续输入下仍能收到新朝向、倾角和倒置状态。Node.js 回归通过 95 项，1 项可选 Arena 91 原图复核跳过。`git diff --check`、Windows Release 洁净重编译和打包通过，核对 DLL、清单与 14 项资源。构建包及两端安装包 SHA-256 均为 `96699099AB659DEB1968D5D89EAE2143453D5101D10CF93278E8CEFB44799AE6`。
 - 两端首次启动均确认加载，随后进程退出，未生成新的 Geode 崩溃日志。重新启动后隔离房主 PID 19776 和客机 PID 24284 均可响应，`Geode 2026-12-10 17.42.33.log` 和 `Geode 2026-12-10 17.42.34.log` 确认加载 v0.31.4。待开发者分别操作房主和客机，实机复验左右转向、急转、倾角、倒置和形态切换。
+
+## 2026-12-10｜发布 v0.31.4
+
+- 已将本版代码推送到 `Zhengfu200/BattleDash` 的 `main`。标签 `v0.31.4` 指向发布提交 `dbbc565`。README 和安装与联机说明已更新下载链接与协议说明。 [发布提交](https://github.com/Zhengfu200/BattleDash/commit/dbbc565b0cd7781bcbf6f71a87e6cb42a2f5b315)
+- 本地 Node.js 回归 95 项通过并跳过一项可选原图复核，发布提交的 GitHub CI 通过。Release 已标为 Latest，附件 `battledash.multiplayer.geode` 为 38,185,147 字节。GitHub 附件摘要及重新下载后的 SHA-256 均为 `96699099AB659DEB1968D5D89EAE2143453D5101D10CF93278E8CEFB44799AE6`，与隔离双开使用的构建包一致。 [GitHub CI](https://github.com/Zhengfu200/BattleDash/actions/runs/48542502507) · [GitHub Release](https://github.com/Zhengfu200/BattleDash/releases/tag/v0.31.4)
+- Jetpack 朝向的双端实机结果仍待开发者确认。
