@@ -2,7 +2,7 @@
 
 适用于 Windows x64、Geometry Dash **2.2091** 和 Geode **6.1.0**。
 
-[下载已发布的 BattleDash v0.28.2](https://github.com/Zhengfu200/BattleDash/releases/download/v0.28.2/battledash.multiplayer.geode)。下方功能说明对应本地验收通过的 v0.28.8（协议 33）。同一房间的两端需要安装相同版本。
+[下载 BattleDash v0.28.8](https://github.com/Zhengfu200/BattleDash/releases/download/v0.28.8/battledash.multiplayer.geode)。v0.28.8 使用协议 33，同一房间的两端需要安装相同版本。
 
 开发进度与验收记录见 [项目交接日志](docs/PROJECT-LOG.md)。
 从代码修改到本地双开交接的步骤见 [开发工作流](docs/DEVELOPMENT-WORKFLOW.md)。
