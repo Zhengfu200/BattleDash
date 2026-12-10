@@ -1,4 +1,5 @@
 import { randomBytes, randomInt } from 'node:crypto';
+import { bombTerrainForMap } from './bomb-terrain.mjs';
 import { acceptCombatInput, activeSkill, advanceCombat, arenaSkill, combatAvatar, createCombat, grantSkills,
     reportEnvironmentDeath, shieldCooldownRemaining, shieldRemaining, skillRefreshMs, swingRemaining,
     castCooldownRemaining, equippedSkill, freezeRemaining, visibleCast } from './arena-combat.mjs';
@@ -55,6 +56,11 @@ const equippedSkillArenaVersion = 25;
 const swordSkinArenaVersion = 26;
 const persistentLaserArenaVersion = 27;
 const arena91Version = 28;
+const grandArenaDefaultVersion = 29;
+const rebalancedSkillsVersion = 30;
+const dashDamageArenaVersion = 31;
+const mobilitySkillsVersion = 32;
+const bombArenaVersion = 33;
 const floorSpikeArenaVersion = 11;
 const mapsArenaVersion = 12;
 const killScoreArenaVersion = 13;
@@ -94,7 +100,9 @@ function newCombat(version, mapId = 0) {
             nativeCollisionArenaVersion, doubleJumpArenaVersion, retiredMapArenaVersion, arena67Version,
             randomSkillArenaVersion, expandedSkillArenaVersion, nativeMiniArenaVersion, readyRoomArenaVersion,
             equippedSkillArenaVersion, swordSkinArenaVersion, persistentLaserArenaVersion, arena91Version].includes(version);
-    return createCombat(hasDefaultSpike, bundledArenaSpawns[mapId], version >= persistentLaserArenaVersion);
+    return createCombat(hasDefaultSpike, bundledArenaSpawns[mapId], version >= persistentLaserArenaVersion,
+        version >= rebalancedSkillsVersion, version >= dashDamageArenaVersion, version >= mobilitySkillsVersion,
+        version >= bombArenaVersion ? bombTerrainForMap(mapId) : []);
 }
 
 function inLobby(room) {
@@ -281,8 +289,9 @@ export function createArenaRoom(socket, isNewer,
                 const { fighters } = match.combat;
                 const self = fighters[side];
                 const opponent = fighters[1 - side];
-                response.writeUInt32LE(self.hp, 64);
-                response.writeUInt32LE(opponent.hp, 68);
+                const healthScale = version >= dashDamageArenaVersion ? 2 : 1;
+                response.writeUInt32LE(self.hp * healthScale, 64);
+                response.writeUInt32LE(opponent.hp * healthScale, 68);
                 response.writeUInt32LE(self.life, 72);
                 if (status !== phase.finished) {
                     response.writeUInt32LE(swingRemaining(self, now), 76);
@@ -372,15 +381,16 @@ export function createArenaRoom(socket, isNewer,
                 reply(phase.noRoom, 0n);
                 return true;
             }
+            const mapId = version >= grandArenaDefaultVersion ? 1 : 0;
             room = {
                 id: randomBytes(8).readBigUInt64LE() | 1n,
                 version, wireSize: packet.length, players: [null, null], startAt: null,
-                combat: withCombat ? newCombat(version) : null,
+                combat: withCombat ? newCombat(version, mapId) : null,
                 scores: withScore ? [0, 0] : null,
                 round: withRounds ? { number: 1, winner: 0, rematchMask: 0 } : null,
                 hits: withHits ? startHitHistory() : null,
                 lobby: withLobby ? { epoch: 1, started: false } : null,
-                mapId: 0,
+                mapId,
             };
         }
         if (room.version !== version || room.wireSize !== packet.length) {
@@ -413,9 +423,10 @@ export function createArenaRoom(socket, isNewer,
             }
             if (knownRoom === room.id && packet.readUInt32LE(lobbyEpochOffset) === room.lobby.epoch) {
                 const selection = withMap ? packet.readUInt32LE(mapSelectionOffset) : room.mapId;
-        const mapCount = room.version >= arena91Version ? bundledArenaSpawns.length :
-            room.version >= arena67Version ? bundledArenaSpawns.length - 1 : 2;
-                if (side === 0 && selection < mapCount && selection !== room.mapId) {
+                const mapCount = room.version >= arena91Version ? bundledArenaSpawns.length :
+                    room.version >= arena67Version ? bundledArenaSpawns.length - 1 : 2;
+                const firstMap = room.version >= grandArenaDefaultVersion ? 1 : 0;
+                if (side === 0 && selection >= firstMap && selection < mapCount && selection !== room.mapId) {
                     room.mapId = selection;
                     room.lobby.epoch = (room.lobby.epoch + 1) >>> 0 || 1;
                     for (const player of room.players) if (player) player.lobbyReady = false;
@@ -424,7 +435,9 @@ export function createArenaRoom(socket, isNewer,
                     const mapMatches = !withMap || packet.readUInt32LE(mapOffset) === room.mapId;
                     const skill = withLobbySkills ? packet.readUInt32LE(lobbySkillOffset) : 0;
                     const skin = withSwordSkins ? packet.readUInt32LE(swordSkinOffset) : 0;
-                    if (skill <= (withEquippedSkills ? equippedSkill.freezeFireball : lastLobbySkill) && skin <= lastSwordSkin) {
+                    const maxSkill = room.version >= bombArenaVersion ? equippedSkill.bomb :
+                        withEquippedSkills ? equippedSkill.freezeFireball : lastLobbySkill;
+                    if (skill <= maxSkill && skin <= lastSwordSkin) {
                         if (!member.lobbyReady && !wantsReady) {
                             member.lobbySkill = skill;
                             if (mapMatches) member.swordSkin = skin;
@@ -473,7 +486,8 @@ export function createArenaRoom(socket, isNewer,
                 const interval = Math.floor((now - room.startAt) / skillRefreshMs);
                 const drawAt = room.startAt + interval * skillRefreshMs;
                 if (interval > 0 && drawAt !== room.combat.skillDrawAt) {
-                    const lastSkill = room.version >= expandedSkillArenaVersion ? arenaSkill.heal : arenaSkill.invincibleShield;
+                    const lastSkill = room.version >= mobilitySkillsVersion ? arenaSkill.invisible :
+                        room.version >= expandedSkillArenaVersion ? arenaSkill.heal : arenaSkill.invincibleShield;
                     grantSkills(room.combat, drawAt, () => drawSkill(lastSkill));
                 }
             }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { bundledArenaSpawns, createArenaRoom } from './arena-room.mjs';
+import { bombTerrainForMap } from './bomb-terrain.mjs';
 import { acceptCombatInput, advanceCombat, arenaSkill, createCombat, equippedSkill, grantSkills,
     shieldCooldownRemaining, shieldRemaining } from './arena-combat.mjs';
 
@@ -304,6 +305,22 @@ const equippedRoom = { ...readyRoom, version: 25 };
 const swordSkinRoom = { ...readyRoom, version: 26 };
 const persistentLaserRoom = { ...readyRoom, version: 27 };
 
+test('new rooms default to Grand Arena and cannot select Classic', () => {
+    const send = fixture();
+    const rules = { ...readyRoom, version: 29, loadedMap: 1 };
+    const opened = send(host, 1, 0, rules);
+    assert.equal(opened.map, 1);
+    const room = { ...rules, room: opened.room, lobbyEpoch: opened.lobby.epoch };
+    assert.equal(send(guest, 1, 10, room).map, 1);
+    assert.equal(send(host, 2, 20, { ...room, selection: 3 }).map, 3);
+    const updated = { ...room, lobbyEpoch: opened.lobby.epoch + 1, loadedMap: 3 };
+    const rejected = send(host, 3, 30, { ...updated, selection: 0 });
+    assert.equal(rejected.map, 3);
+    assert.equal(rejected.lobby.epoch, updated.lobbyEpoch);
+    assert.equal(send(host, 4, 40, { ...updated, selection: 2 }).map, 2);
+    assert.equal(fixture()(host, 1, 0, { ...rules, version: 28 }).map, 0);
+});
+
 test('sword skins are confirmed in seat order and locked by the ready handshake', () => {
     const send = fixture();
     const opened = send(host, 1, 0, { ...swordSkinRoom, swordSkin: 5 });
@@ -579,6 +596,73 @@ test('homing spike follows a turning target, deals two hearts and expires after 
         const end = send(host, 6051, { x: 100, y: 400 });
         assert.equal(end.peerHp, reachable ? 2 : 4);
         assert.equal(end.equipped.self.id, 0);
+    }
+});
+
+test('protocol 30 freezes across the arena and reports a flight age above three seconds', () => {
+    for (const version of [29, 30]) {
+        const send = startNetworkMatch({ ...equippedRoom, version }, 2, {
+            loadouts: [equippedSkill.freezeFireball, 0],
+        });
+        send(guest, 3050, { x: 1640, y: 400 });
+        send(host, 3051, { x: 100, y: 400, castRequest: 1 });
+        const midway = send(guest, 6052, { x: 1640, y: 400 });
+        assert.equal(midway.equipped.peer.age, version === 30 ? 3001 : 0);
+        const hit = send(guest, 6500, { x: 1640, y: 400 });
+        assert.equal(hit.hp, 4);
+        assert.equal(hit.equipped.frozen > 0, version === 30);
+        assert.equal(send(host, 7051, { x: 100, y: 400 }).equipped.self.id, 0);
+    }
+});
+
+test('protocol 30 halves homing spike speed and keeps its three-second lifetime', () => {
+    for (const [version, x] of [[29, 268], [30, 184]]) {
+        const send = startNetworkMatch({ ...equippedRoom, version }, 2, {
+            loadouts: [equippedSkill.homingSpike, 0],
+        });
+        send(guest, 3050, { x: 3000, y: 400 });
+        send(host, 3051, { x: 100, y: 400, castRequest: 1 });
+        const moving = send(guest, 3451, { x: 3000, y: 400 });
+        assert.equal(moving.equipped.peer.x, x);
+        assert.equal(send(guest, 6051, { x: 3000, y: 400 }).equipped.peer.id, 0);
+    }
+});
+
+test('bomb terrain uses the same floor under each bundled arena spawn', () => {
+    for (let map = 1; map <= 3; ++map) {
+        const terrain = bombTerrainForMap(map);
+        for (const [x, y] of bundledArenaSpawns[map]) {
+            assert.ok(terrain.some(tile => Math.abs(tile.x - x) <= tile.halfWidth && tile.y === y - 30));
+        }
+    }
+});
+
+test('bomb follows an arc, detonates on Arena 91 terrain and applies one shared blast', () => {
+    for (const [targetX, shield, expectedHp] of [[4670, false, 6], [4670, true, 8], [4850, false, 8]]) {
+        const send = startNetworkMatch({ ...equippedRoom, version: 33 }, 3, {
+            loadouts: [equippedSkill.bomb, 0],
+        });
+        const target = { x: targetX, y: 285 };
+        send(guest, 3050, target);
+        const cast = send(host, 3051, { x: 4425, y: 285, castRequest: 1 }).equipped.self;
+        assert.equal(cast.kind, equippedSkill.bomb);
+        assert.equal(cast.x, 4425);
+        let victim = send(guest, 3200, target);
+        assert.equal(victim.equipped.peer.kind, equippedSkill.bomb);
+        assert.equal(victim.hp, 8);
+        for (let at = 3250; at <= 4100 && victim.equipped.peer.kind !== equippedSkill.bombBlast; at += 50) {
+            victim = send(guest, at, { ...target, shieldRequest: shield && at >= 3500 ? 1 : 0 });
+        }
+        const blast = victim.equipped.peer;
+        assert.equal(blast.kind, equippedSkill.bombBlast);
+        assert.equal(blast.id, cast.id);
+        assert.ok(blast.x > cast.x + 150);
+        assert.equal(victim.hp, expectedHp);
+        const hostView = send(host, 3840, { x: 4425, y: 285 });
+        assert.equal(hostView.equipped.self.kind, equippedSkill.bombBlast);
+        assert.equal(hostView.equipped.self.x, blast.x);
+        assert.equal(hostView.peerHp, victim.hp);
+        assert.equal(send(guest, 4500, target).equipped.peer.id, 0);
     }
 });
 
@@ -1289,6 +1373,85 @@ function equippedFight(leftSkill, rightSkill, at = 0) {
     return fight;
 }
 
+test('a Super Speed sweep deals half a heart once until the cubes separate', () => {
+    const { combat, frame, right, events } = equippedFight(arenaSkill.superSpeed, arenaSkill.none);
+    combat.dashDamage = true;
+    frame(0, { left: { x: 300 } });
+    frame(25, { left: { x: 325 } });
+    frame(50, { left: { x: 340 } });
+    frame(75, { left: { x: 345 } });
+    assert.equal(right.hp, 3.5);
+    assert.equal(events.length, 1);
+    frame(100, { left: { x: 300 } });
+    frame(125, { left: { x: 405 } });
+    assert.equal(right.hp, 3, 'a pass through between samples also counts');
+});
+
+test('Super Speed contact can be blocked and ignores standing still and teleport sweeps', () => {
+    const { combat, frame, right, events } = equippedFight(arenaSkill.superSpeed, arenaSkill.none);
+    combat.dashDamage = true;
+    frame(0, { left: { x: 330 }, right: { shield: 1 } });
+    frame(25, { left: { x: 330 } });
+    assert.equal(events.length, 0);
+    frame(50, { left: { x: 340 } });
+    assert.equal(events[0].blocked, true);
+    frame(75, { left: { x: 200 } });
+    frame(100, { left: { x: 420 } });
+    assert.equal(events.length, 1);
+    assert.equal(right.hp, 4);
+    right.hp = 0.5;
+    frame(125, { left: { x: 365 } });
+    assert.equal(right.hp, 0);
+    assert.equal(events.at(-1).lethal, true);
+});
+
+test('protocol 31 sends the same half-heart health to both seats', () => {
+    for (const version of [30, 31]) {
+        const send = startNetworkMatch({ ...equippedRoom, version }, 2, { drawSkill: () => arenaSkill.superSpeed });
+        const left = { x: 2000, y: 500 };
+        const right = { x: 2050, y: 500 };
+        for (const at of [3050, 8050, 13050, 18050, 23050]) {
+            send(host, at, left);
+            send(guest, at, right);
+        }
+        const attacker = send(host, 23075, { ...left, x: 2025 });
+        const victim = send(guest, 23100, right);
+        assert.equal(attacker.peerHp, version === 31 ? 7 : 4);
+        assert.equal(victim.hp, attacker.peerHp);
+        assert.equal(victim.peerHp, version === 31 ? 8 : 4);
+    }
+});
+
+test('Super Speed suppresses sword swings and casts but still deals collision damage', () => {
+    const draws = [arenaSkill.superSpeed, arenaSkill.invisible];
+    const send = startNetworkMatch({ ...equippedRoom, version: 32 }, 2, {
+        loadouts: [equippedSkill.fireball, 0],
+        drawSkill: () => draws.shift() ?? arenaSkill.heal,
+    });
+    const left = { x: 2000, y: 500 };
+    const right = { x: 2050, y: 500 };
+    for (const at of [3050, 8050, 13050, 18050, 23050]) {
+        send(host, at, left);
+        send(guest, at, right);
+    }
+    const disarmed = send(host, 23055, { ...left, jump: 1, castRequest: 1 });
+    assert.equal(disarmed.swing, 0);
+    assert.equal(disarmed.equipped.self.id, 0);
+    assert.equal(disarmed.equipped.cooldown, 0);
+    assert.equal(disarmed.equipped.ack, 1);
+    assert.deepEqual(disarmed.skills.peer, [arenaSkill.invisible, 9995]);
+    assert.equal(send(host, 23075, { ...left, x: 2025 }).peerHp, 7);
+    for (const at of [28050, 33049]) {
+        send(host, at, left);
+        send(guest, at, right);
+    }
+    assert.deepEqual(send(host, 33050, left).skills.peer, [arenaSkill.none, 0]);
+    send(guest, 38049, { ...right, x: 2300 });
+    const recovered = send(host, 38050, { ...left, jump: 2, castRequest: 2 });
+    assert.equal(recovered.swing, 450);
+    assert.equal(recovered.equipped.self.kind, equippedSkill.fireball);
+});
+
 test('either opposing blade deals two damage once per swing, including lethal hits at one or two HP', () => {
     for (const x of [250, 350]) {
         const { right, frame, events } = equippedFight(arenaSkill.dualSwords, arenaSkill.longSword);
@@ -1317,6 +1480,15 @@ test('extended blade and mini hurtbox agree with the drawn tip and cube size', (
         const { frame, right } = equippedFight(attack, target);
         frame(1, { left: { jump: 1 }, right: { x } });
         assert.equal(right.hp, hp, `attack ${attack}, target ${target}, x ${x}`);
+    }
+});
+
+test('the rebalanced long sword reaches 94.5 units before the target hurtbox', () => {
+    for (const [x, hp] of [[411, 3], [412, 4]]) {
+        const { combat, frame, right } = equippedFight(arenaSkill.longSword, arenaSkill.none);
+        combat.rebalancedSkills = true;
+        frame(1, { left: { jump: 1 }, right: { x } });
+        assert.equal(right.hp, hp);
     }
 });
 

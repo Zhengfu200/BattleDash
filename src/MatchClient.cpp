@@ -142,7 +142,7 @@ constexpr std::uint32_t skillMs(std::uint32_t word) {
     return word >> 4;
 }
 
-bool reasonableSkill(std::uint32_t word) {
+bool reasonableSkill(std::uint32_t word, ArenaSkill maxSkill) {
     auto const kind = skillKind(word);
     if (kind == ArenaSkill::None) return word == 0;
     std::uint32_t duration = SkillDurationMs;
@@ -153,7 +153,7 @@ bool reasonableSkill(std::uint32_t word) {
         case ArenaSkill::Heal: duration = 1500; break;
         default: break;
     }
-    return kind <= ArenaSkill::Heal && skillMs(word) > 0 && skillMs(word) <= duration;
+    return kind <= maxSkill && skillMs(word) > 0 && skillMs(word) <= duration;
 }
 
 bool reasonable(AvatarState const& peer) {
@@ -166,11 +166,15 @@ bool reasonable(CombatHit const& hit) {
     return !hit.id || (std::abs(hit.x) <= 10000 && std::abs(hit.y) <= 10000 && hit.flags <= 5);
 }
 
-bool reasonable(EquippedCast const& cast) {
+bool reasonable(EquippedCast const& cast, std::uint32_t version) {
     if (!cast.id) return cast.skill == LobbySkill::None;
-    return cast.skill > LobbySkill::None && cast.skill <= LobbySkill::FreezeFireball &&
+    auto const lastSkill = version >= BombArenaVersion ? LobbySkill::BombBlast : LobbySkill::FreezeFireball;
+    auto const maxAge = cast.skill == LobbySkill::Bomb ? static_cast<std::uint32_t>(1000.f * BombSeconds) :
+        cast.skill == LobbySkill::BombBlast ? static_cast<std::uint32_t>(1000.f * BombBlastSeconds) :
+        version >= RebalancedSkillsVersion && cast.skill == LobbySkill::FreezeFireball ? FreezeFireballFlightMs : 3000u;
+    return cast.skill > LobbySkill::None && cast.skill <= lastSkill &&
         std::abs(cast.x) <= 12000.f && std::abs(cast.y) <= 12000.f &&
-        std::abs(cast.heading) <= 3.2f && cast.ageMs <= 3000;
+        std::abs(cast.heading) <= 3.2f && cast.ageMs <= maxAge;
 }
 
 } // namespace
@@ -222,7 +226,8 @@ bool MatchClient::open(std::string_view ipv4, std::uint16_t port, RoomRole role,
     m_requestedLobbySkill = LobbySkill::None;
     m_requestedSwordSkin = arenaVersion >= SwordSkinArenaVersion && swordSkin <= SwordSkin::Void
         ? swordSkin : SwordSkin::Default;
-    m_map = m_loadedMap = ArenaMapId::Classic;
+    m_map = arenaVersion >= GrandArenaDefaultVersion ? ArenaMapId::GrandArena : ArenaMapId::Classic;
+    m_loadedMap = arenaVersion >= GrandArenaDefaultVersion ? ArenaMapId::None : ArenaMapId::Classic;
     m_requestedMap = ArenaMapId::None;
     m_lobbyReadyRequested = false;
     m_peer = {};
@@ -254,6 +259,9 @@ void MatchClient::tick(std::uint32_t readyRound, AvatarState local, std::uint32_
     }
     auto const now = Clock::now();
     bool const hasEquippedSkills = m_arenaVersion >= EquippedSkillArenaVersion;
+    bool const hasHalfHearts = m_arenaVersion >= DashDamageArenaVersion;
+    auto const maxSkill = m_arenaVersion >= MobilitySkillsVersion ? ArenaSkill::Invisible : ArenaSkill::Heal;
+    auto const maxWireHealth = hasHalfHearts ? MaxHealthHalves : MaxHealth;
     auto const packetSize = roomPacketSize(m_arenaVersion);
     if (m_pendingShield && (now >= m_shieldRequestExpires || readyRound != m_round.number ||
         life != m_selfFighter.life || !(local.flags & AvatarState::Visible))) {
@@ -298,10 +306,10 @@ void MatchClient::tick(std::uint32_t readyRound, AvatarState local, std::uint32_
         bool const finished = reply.phase == RoomPhase::Finished;
         bool const hasSkills = m_arenaVersion >= RandomSkillArenaVersion && reply.phase == RoomPhase::Playing;
         bool const hasLobbySkills = m_arenaVersion >= ReadyRoomArenaVersion && reply.phase == RoomPhase::Waiting;
-        auto const maxLobbySkill = hasEquippedSkills ? 4u : 3u;
+        auto const maxLobbySkill = m_arenaVersion >= BombArenaVersion ? 5u : hasEquippedSkills ? 4u : 3u;
         bool const badSkillWords = hasSkills
             ? !reply.skillRefreshMs || reply.skillRefreshMs > SkillRefreshMs ||
-                !reasonableSkill(reply.selfSkill) || !reasonableSkill(reply.peerSkill)
+                !reasonableSkill(reply.selfSkill, maxSkill) || !reasonableSkill(reply.peerSkill, maxSkill)
             : reply.skillRefreshMs || (hasLobbySkills
                 ? reply.selfSkill > maxLobbySkill || reply.peerSkill > maxLobbySkill
                 : reply.selfSkill || reply.peerSkill);
@@ -309,7 +317,7 @@ void MatchClient::tick(std::uint32_t readyRound, AvatarState local, std::uint32_
         if (received != static_cast<std::ptrdiff_t>(packetSize) || reply.magic != Magic || reply.session != m_session ||
             reply.phase < RoomPhase::Waiting || (!finished && reply.phase > RoomPhase::Closed) || reply.side > SpawnSide::Right ||
             (m_room && reply.room != m_room) || !isNewer(reply.sequence, m_received) || stamp.sequence != reply.sequence ||
-            reply.health > MaxHealth || reply.peerHealth > MaxHealth ||
+            reply.health > maxWireHealth || reply.peerHealth > maxWireHealth ||
             reply.swingMs > SwingDurationMs || reply.peerSwingMs > SwingDurationMs ||
             reply.shieldMs > ShieldDurationMs || reply.peerShieldMs > ShieldDurationMs ||
             reply.shieldCooldownMs > ShieldCooldownMs ||
@@ -318,7 +326,9 @@ void MatchClient::tick(std::uint32_t readyRound, AvatarState local, std::uint32_
             (hasEquippedSkills && (reply.castCooldownMs > CastCooldownMs || reply.frozenMs > FreezeDurationMs ||
                 reply.peerFrozenMs > FreezeDurationMs || (reply.frozenMs &&
                     (!reasonable(frozenPose) || !(frozenPose.flags & AvatarState::Visible))) ||
-                !std::ranges::all_of(reply.casts, [](EquippedCast const& cast) { return reasonable(cast); }))) ||
+                !std::ranges::all_of(reply.casts, [this](EquippedCast const& cast) {
+                    return reasonable(cast, m_arenaVersion);
+                }))) ||
             reply.peerRttMs > MaxRttMs || reply.peerSilenceMs > RelayDisconnectMs ||
             reply.map > ArenaMapId::Arena91 ||
             reply.closeReason > RoomCloseReason::LocalExpired ||
@@ -400,9 +410,10 @@ void MatchClient::tick(std::uint32_t readyRound, AvatarState local, std::uint32_
         auto const decodeSkill = [endTime](std::uint32_t word) {
             return SkillState{skillKind(word), endTime(skillMs(word))};
         };
-        m_selfFighter = {reply.health, reply.life, endTime(reply.swingMs), endTime(reply.shieldMs),
+        auto const healthScale = hasHalfHearts ? 1u : 2u;
+        m_selfFighter = {reply.health * healthScale, reply.life, endTime(reply.swingMs), endTime(reply.shieldMs),
             hasSkills ? decodeSkill(reply.selfSkill) : SkillState{}};
-        m_peerFighter = {reply.peerHealth, reply.peerLife, endTime(reply.peerSwingMs), endTime(reply.peerShieldMs),
+        m_peerFighter = {reply.peerHealth * healthScale, reply.peerLife, endTime(reply.peerSwingMs), endTime(reply.peerShieldMs),
             hasSkills ? decodeSkill(reply.peerSkill) : SkillState{}};
         if (m_phase == RoomPhase::Countdown) {
             if (reply.countdownMs <= 3000 && rtt <= m_bestRtt) {
@@ -432,6 +443,8 @@ void MatchClient::requestShield() {
 
 void MatchClient::requestCast() {
     auto const now = Clock::now();
+    auto const& skill = m_selfFighter.skill;
+    if (m_arenaVersion >= MobilitySkillsVersion && skill.kind == ArenaSkill::SuperSpeed && skill.secondsLeft() > 0.f) return;
     if (m_phase != RoomPhase::Playing || equippedSkill() == LobbySkill::None ||
         !m_selfFighter.health || m_pendingCast || frozen(true) ||
         now < m_castReadyAt || now - m_lastReply >= CastInputLifetime) return;
@@ -491,7 +504,8 @@ void MatchClient::selectSwordSkin(SwordSkin skin) {
 }
 
 void MatchClient::selectLobbySkill(LobbySkill skill) {
-    if (canSelectLobbySkill() && skill <= LobbySkill::FreezeFireball) {
+    auto const maxSkill = m_arenaVersion >= BombArenaVersion ? LobbySkill::Bomb : LobbySkill::FreezeFireball;
+    if (canSelectLobbySkill() && skill <= maxSkill) {
         m_requestedLobbySkill = skill;
         m_nextSend = {};
     }
@@ -502,6 +516,7 @@ void MatchClient::markMapLoaded(ArenaMapId map) {
 }
 
 void MatchClient::requestMap(ArenaMapId map) {
+    if (m_arenaVersion >= GrandArenaDefaultVersion && map == ArenaMapId::Classic) return;
     if (m_role != RoomRole::Host || m_phase != RoomPhase::Waiting || map > ArenaMapId::Arena91 || map == m_map) return;
     m_requestedMap = map;
     m_lobbyReadyRequested = false;
