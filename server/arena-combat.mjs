@@ -9,17 +9,27 @@ const halfCube = 15;
 const bladePadding = 2;
 const miniCubeScale = 0.6;
 export const arenaSkill = Object.freeze({ none: 0, dualSwords: 1, miniCube: 2, longSword: 3, invincibleShield: 4,
-    quadSwords: 5, autoAttack: 6, superSpeed: 7, heal: 8 });
+    quadSwords: 5, autoAttack: 6, superSpeed: 7, heal: 8, invisible: 9 });
 export const skillRefreshMs = 20_000;
-export const equippedSkill = Object.freeze({ none: 0, fireball: 1, laser: 2, homingSpike: 3, freezeFireball: 4 });
+export const equippedSkill = Object.freeze({
+    none: 0, fireball: 1, laser: 2, homingSpike: 3, freezeFireball: 4, bomb: 5, bombBlast: 6,
+});
 export const castCooldownMs = 5000;
 const freezeDurationMs = 3000;
 const fireballRange = 150;
+const freezeFireballRange = 1800;
 const fireballSpeed = 0.45;
 const homingSpeed = 0.42;
 const persistentLaserDurationMs = 3000;
 const laserHalfWidth = 6;
-const castDurations = [0, fireballRange / fireballSpeed, 180, 3000, fireballRange / fireballSpeed];
+const bombSpeed = 0.36;
+const bombLift = 0.39;
+const bombGravity = 0.0011;
+const bombFlightMs = 2000;
+const bombBlastMs = 420;
+const bombRadius = 8;
+const blastRadius = 48;
+const castDurations = [0, fireballRange / fireballSpeed, 180, 3000, fireballRange / fireballSpeed, bombFlightMs];
 const skillDurationMs = 10_000;
 const skillDurations = new Map([
     [arenaSkill.invincibleShield, 5000], [arenaSkill.quadSwords, 5000],
@@ -36,18 +46,19 @@ const spikeCooldownMs = 850;
 // A portal crosses the arena between snapshots. There is no intermediate path to sweep.
 const teleportDistance = 150;
 
-export function createCombat(hasFloorSpike = false, spawns = defaultSpawns, persistentLaser = false) {
+export function createCombat(hasFloorSpike = false, spawns = defaultSpawns, persistentLaser = false,
+    rebalancedSkills = false, dashDamage = false, speedDisarms = false, bombTerrain = []) {
     return {
-        hasFloorSpike, persistentLaser, updatedAt: null, skillDrawAt: null,
+        hasFloorSpike, persistentLaser, rebalancedSkills, dashDamage, bombTerrain, updatedAt: null, skillDrawAt: null,
         fighters: spawns.map(([spawnX, spawnY], side) => ({
             spawnX, spawnY,
-            side, hp: maxHealth, life: 0, confirmedLife: false,
+            side, hp: maxHealth, life: 0, confirmedLife: false, speedDisarms,
             respawnAt: null, swingAt: null, hitSwingAt: null, hitBladeMask: 0,
             shieldAt: null, shieldUntil: 0, shieldReadyAt: 0, lastShieldRequest: 0,
             skill: null, equipped: equippedSkill.none, cast: null, pendingCast: 0, lastCastRequest: 0, castReadyAt: 0,
             freeze: null,
             lastJump: 0, pose: null, previousPose: null,
-            touchingSpike: false, spikeReadyAt: 0,
+            touchingSpike: false, spikeReadyAt: 0, dashContact: false,
         })),
     };
 }
@@ -64,6 +75,10 @@ export function grantSkills(combat, at, drawSkill) {
 function skillAt(fighter, at) {
     const { skill } = fighter;
     return skill && at >= skill.at && at < skill.until ? skill.kind : arenaSkill.none;
+}
+
+function attacksDisabled(fighter, at) {
+    return fighter.speedDisarms && skillAt(fighter, at) === arenaSkill.superSpeed;
 }
 
 export function activeSkill(fighter, now) {
@@ -98,7 +113,7 @@ export function acceptCombatInput(fighter, packet, loaded, playing, now, isNewer
     const teleported = previous && Math.hypot(x - previous.x, y - previous.y) > teleportDistance;
     fighter.pose = visible ? { x, y, rotation: packet.readFloatLE(44), flags, at: now, teleported } : null;
     if (!visible || teleported) fighter.previousPose = null;
-    if (visible && newJump && !swingRemaining(fighter, now)) {
+    if (visible && newJump && !attacksDisabled(fighter, now) && !swingRemaining(fighter, now)) {
         fighter.swingAt = now;
     }
     if (visible && newShield && now >= fighter.shieldReadyAt) {
@@ -123,10 +138,13 @@ export function castCooldownRemaining(fighter, now) {
 
 export function visibleCast(fighter, now) {
     const cast = fighter.cast;
+    if (cast?.blast) {
+        return now < cast.blast.at + bombBlastMs ? cast.blast : null;
+    }
     if (cast?.persistentLaser) {
         return !cast.contacted && now < cast.at + persistentLaserDurationMs ? cast : null;
     }
-    return cast && now < cast.at + castDurations[cast.kind] &&
+    return cast && now < cast.at + cast.duration &&
         !(cast.kind === equippedSkill.homingSpike && cast.contacted) ? cast : null;
 }
 
@@ -137,6 +155,7 @@ export function swingRemaining(fighter, now) {
 }
 
 function swingStartAt(fighter, at) {
+    if (attacksDisabled(fighter, at)) return null;
     if (skillAt(fighter, at) === arenaSkill.autoAttack) {
         return fighter.skill.at + Math.floor((at - fighter.skill.at) / swingDurationMs) * swingDurationMs;
     }
@@ -203,7 +222,7 @@ function radialContact(attackerPose, targetPose, theta, start, tip, targetHalfSi
     };
 }
 
-function collectBladeHits(attacker, target, from, now, hits) {
+function collectBladeHits(attacker, target, from, now, hits, longBladeScale) {
     if (!attacker.hp || !target.hp || !attacker.pose || !target.pose ||
         now - attacker.pose.at > maxPoseAgeMs || now - target.pose.at > maxPoseAgeMs) return;
     if (attacker.swingAt === null && attacker.skill?.kind !== arenaSkill.autoAttack) return;
@@ -235,7 +254,7 @@ function collectBladeHits(attacker, target, from, now, hits) {
         const origin = interpolatedPose(attacker, fraction);
         const progress = (at - start) / swingDurationMs;
         const theta = attacker.side * Math.PI + (attacker.side === 0 ? 1 : -1) * progress * 2 * Math.PI;
-        const tip = skill === arenaSkill.longSword ? bladeStart + 2 * (bladeEnd - bladeStart) : bladeEnd;
+        const tip = skill === arenaSkill.longSword ? bladeStart + longBladeScale * (bladeEnd - bladeStart) : bladeEnd;
         const halfSize = halfCube * (skillAt(target, at) === arenaSkill.miniCube ? miniCubeScale : 1) + bladePadding;
         for (let blade = 0; blade < bladeCount; blade++) {
             const bit = 1 << blade;
@@ -325,8 +344,68 @@ function persistentLaserContact(cast, target, now) {
     return null;
 }
 
-function advanceCast(cast, target, from, now, hits) {
+function bombPosition(cast, at) {
+    const age = at - cast.at;
+    return {
+        x: cast.x + Math.sign(Math.cos(cast.heading)) * bombSpeed * age,
+        y: cast.y + Math.sign(Math.sin(cast.heading)) * (bombLift * age - bombGravity * age * age / 2),
+    };
+}
+
+function bombTerrainEntry(terrain, start, end) {
+    let earliest = Infinity;
+    for (const tile of terrain) {
+        const local = ({ x, y }) => {
+            const dx = x - tile.x;
+            const dy = y - tile.y;
+            return [dx * tile.cos + dy * tile.sin, -dx * tile.sin + dy * tile.cos];
+        };
+        const [x0, y0] = local(start);
+        const [x1, y1] = local(end);
+        const width = tile.halfWidth + bombRadius;
+        const height = tile.halfHeight + bombRadius;
+        const entry = boxEntry([[x0, x1, -width, width], [y0, y1, -height, height]]);
+        if (entry !== null) earliest = Math.min(earliest, entry);
+    }
+    return earliest;
+}
+
+function advanceBomb(cast, target, terrain, from, now, hits) {
+    if (cast.blast) return;
+    const end = Math.min(now, cast.at + bombFlightMs);
+    let at = cast.updatedAt;
+    let start = bombPosition(cast, at);
+    while (at < end) {
+        const next = Math.min(end, at + sweepStepMs);
+        const position = bombPosition(cast, next);
+        const entry = bombTerrainEntry(terrain, start, position);
+        if (Number.isFinite(entry)) {
+            const contactAt = at + (next - at) * entry;
+            const contact = bombPosition(cast, contactAt);
+            cast.blast = { ...contact, id: cast.id, kind: equippedSkill.bombBlast, heading: 0, at: contactAt };
+            const impact = target.hp && target.confirmedLife && contactAt >= from ? poseAt(target, contactAt, from, now) : null;
+            if (impact) {
+                const size = halfCube * (skillAt(target, contactAt) === arenaSkill.miniCube ? miniCubeScale : 1);
+                const angle = impact.rotation * degreesToRadians;
+                const dx = contact.x - impact.x;
+                const dy = contact.y - impact.y;
+                const x = Math.max(0, Math.abs(dx * Math.cos(angle) - dy * Math.sin(angle)) - size);
+                const y = Math.max(0, Math.abs(dx * Math.sin(angle) + dy * Math.cos(angle)) - size);
+                if (Math.hypot(x, y) <= blastRadius) hits.push({ at: contactAt, contact, impact, target, damage: 1, cast });
+            }
+            return;
+        }
+        at = cast.updatedAt = next;
+        start = position;
+    }
+}
+
+function advanceCast(cast, target, from, now, hits, terrain) {
     if (!cast || cast.contacted) return;
+    if (cast.kind === equippedSkill.bomb) {
+        advanceBomb(cast, target, terrain, from, now, hits);
+        return;
+    }
     if (cast.kind === equippedSkill.laser) {
         if (cast.persistentLaser) {
             const hit = persistentLaserContact(cast, target, now);
@@ -339,7 +418,7 @@ function advanceCast(cast, target, from, now, hits) {
         if (homing) cast.contacted = true;
         return;
     }
-    const last = Math.min(now, cast.at + castDurations[cast.kind]);
+    const last = Math.min(now, cast.at + cast.duration);
     // Continue a spike through skipped ticks. Contacts still require a recent target pose.
     let at = cast.updatedAt;
     while (at < last) {
@@ -347,7 +426,7 @@ function advanceCast(cast, target, from, now, hits) {
         const impact = poseAt(target, next, from, now);
         if (homing) {
             if (impact) cast.heading = Math.atan2(impact.y - cast.y, impact.x - cast.x);
-            const distance = homingSpeed * (next - at);
+            const distance = cast.homingSpeed * (next - at);
             cast.x += Math.cos(cast.heading) * distance;
             cast.y += Math.sin(cast.heading) * distance;
         }
@@ -362,18 +441,27 @@ function advanceCast(cast, target, from, now, hits) {
     }
 }
 
-function launchCast(fighter, target, now, hits, persistentLaser) {
+function launchCast(fighter, target, now, hits, combat) {
     const id = fighter.pendingCast;
     fighter.pendingCast = 0;
-    if (!id || !fighter.hp || !fighter.pose || frozenAt(fighter, now)) return;
+    if (!id || !fighter.hp || !fighter.pose || frozenAt(fighter, now) || attacksDisabled(fighter, now)) return;
     fighter.castReadyAt = now + castCooldownMs;
     const { x, y } = fighter.pose;
     const impact = target.hp ? poseAt(target, now, now, now) : null;
     const cast = fighter.cast = {
         id, kind: fighter.equipped, x, y, at: now, updatedAt: now, targetLife: target.life, contacted: false,
-        persistentLaser: persistentLaser && fighter.equipped === equippedSkill.laser,
+        persistentLaser: combat.persistentLaser && fighter.equipped === equippedSkill.laser,
+        duration: combat.rebalancedSkills && fighter.equipped === equippedSkill.freezeFireball
+            ? freezeFireballRange / fireballSpeed : castDurations[fighter.equipped],
+        homingSpeed: combat.rebalancedSkills ? homingSpeed / 2 : homingSpeed,
         heading: impact ? Math.atan2(impact.y - y, impact.x - x) : fighter.side * Math.PI,
     };
+    if (cast.kind === equippedSkill.bomb) {
+        const horizontal = impact && impact.x !== x ? Math.sign(impact.x - x) : fighter.side === 0 ? 1 : -1;
+        const vertical = fighter.pose.flags & 2 ? -1 : 1;
+        cast.heading = Math.atan2(vertical * bombLift, horizontal * bombSpeed);
+        return;
+    }
     const hit = cast.persistentLaser ? persistentLaserContact(cast, target, now) :
         impact && abilityContact(cast, target, impact, now, 0);
     if (hit) hits.push(hit);
@@ -394,6 +482,7 @@ function defeat(target, now) {
     target.shieldUntil = 0;
     target.confirmedLife = false;
     target.touchingSpike = false;
+    target.dashContact = false;
     target.freeze = null;
 }
 
@@ -405,14 +494,10 @@ export function reportEnvironmentDeath(fighter, packet, now, onHit) {
         victim: fighter.side, life: fighter.life, lethal: true, blocked: false });
 }
 
-function spikeContact(pose, previousPose, now) {
-    if (!previousPose || now - previousPose.at > maxSweepIntervalMs) return null;
+function boxEntry(axes) {
     let entry = 0;
     let exit = 1;
-    for (const [from, to, min, max] of [
-        [previousPose.x, pose.x, spike.left, spike.right],
-        [previousPose.y, pose.y, spike.bottom, spike.top],
-    ]) {
+    for (const [from, to, min, max] of axes) {
         const delta = to - from;
         if (delta === 0) {
             if (from < min || from > max) return null;
@@ -424,7 +509,53 @@ function spikeContact(pose, previousPose, now) {
         exit = Math.min(exit, Math.max(a, b));
         if (entry > exit) return null;
     }
-    return { x: previousPose.x + (pose.x - previousPose.x) * entry, y: previousPose.y + (pose.y - previousPose.y) * entry };
+    return entry;
+}
+
+function spikeContact(pose, previousPose, now) {
+    if (!previousPose || now - previousPose.at > maxSweepIntervalMs) return null;
+    const entry = boxEntry([
+        [previousPose.x, pose.x, spike.left, spike.right],
+        [previousPose.y, pose.y, spike.bottom, spike.top],
+    ]);
+    return entry === null ? null : {
+        x: previousPose.x + (pose.x - previousPose.x) * entry,
+        y: previousPose.y + (pose.y - previousPose.y) * entry,
+    };
+}
+
+function collectDashHit(attacker, target, now, hits) {
+    const { pose, previousPose } = attacker;
+    const impact = target.pose;
+    if (!attacker.hp || !target.hp || !pose || !impact || frozenAt(attacker, now) ||
+        skillAt(attacker, now) !== arenaSkill.superSpeed ||
+        now - pose.at > maxPoseAgeMs || now - impact.at > maxPoseAgeMs) {
+        attacker.dashContact = false;
+        return;
+    }
+    const radius = halfCube * (skillAt(target, now) === arenaSkill.miniCube ? 1 + miniCubeScale : 2);
+    const dx = pose.x - impact.x;
+    const dy = pose.y - impact.y;
+    const touching = Math.abs(dx) <= radius && Math.abs(dy) <= radius;
+    if (attacker.dashContact) {
+        attacker.dashContact = touching;
+        return;
+    }
+    if (!previousPose || pose.at !== now || pose.at <= previousPose.at ||
+        now - previousPose.at > maxSweepIntervalMs || previousPose.at < attacker.skill.at ||
+        pose.teleported || impact.teleported) return;
+
+    const startX = previousPose.x - impact.x;
+    const moveX = pose.x - previousPose.x;
+    if (moveX === 0 || moveX * startX > 0) return;
+    const entry = boxEntry([
+        [startX, dx, -radius, radius],
+        [previousPose.y - impact.y, dy, -radius, radius],
+    ]);
+    if (entry === null) return;
+    attacker.dashContact = touching;
+    const at = previousPose.at + (now - previousPose.at) * entry;
+    hits.push({ at, impact, contact: impact, target, damage: 0.5 });
 }
 
 function advanceSpike(fighter, now, onHit) {
@@ -447,10 +578,15 @@ export function advanceCombat(combat, now, onHit) {
     const from = Math.max(combat.updatedAt ?? now, now - maxSweepIntervalMs);
     updateRespawns(combat.fighters, now);
     const hits = [];
-    collectBladeHits(left, right, from, now, hits);
-    collectBladeHits(right, left, from, now, hits);
-    advanceCast(left.cast, right, from, now, hits);
-    advanceCast(right.cast, left, from, now, hits);
+    const longBladeScale = combat.rebalancedSkills ? 2.5 : 2;
+    collectBladeHits(left, right, from, now, hits, longBladeScale);
+    collectBladeHits(right, left, from, now, hits, longBladeScale);
+    if (combat.dashDamage) {
+        collectDashHit(left, right, now, hits);
+        collectDashHit(right, left, now, hits);
+    }
+    advanceCast(left.cast, right, from, now, hits, combat.bombTerrain);
+    advanceCast(right.cast, left, from, now, hits, combat.bombTerrain);
     // Resolve the draw between contacts on either side of the refresh boundary.
     const healAt = combat.skillDrawAt;
     const applyHeals = () => {
@@ -495,8 +631,8 @@ export function advanceCombat(combat, now, onHit) {
     };
     hits.sort((a, b) => a.at - b.at).forEach(resolveHit);
     hits.length = 0;
-    launchCast(left, right, now, hits, combat.persistentLaser);
-    launchCast(right, left, now, hits, combat.persistentLaser);
+    launchCast(left, right, now, hits, combat);
+    launchCast(right, left, now, hits, combat);
     hits.forEach(resolveHit);
     if (healPending) applyHeals();
     for (const fighter of combat.fighters) {

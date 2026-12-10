@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(BattleDash VERSION 0.28.2 LANGUAGES CXX)
+project(BattleDash VERSION 0.28.8 LANGUAGES CXX)
 
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "BattleDash currently targets 64-bit Windows.")
@@ -25,5 +25,7 @@ add_library(${PROJECT_NAME} SHARED
 set_source_files_properties(src/UdpSocket.cpp src/EmbeddedRelay.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 target_link_libraries(${PROJECT_NAME} ws2_32 iphlpapi)
 target_compile_options(${PROJECT_NAME} PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+# Keep Geode's static hook registrations when linking with MSVC.
+target_link_options(${PROJECT_NAME} PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/OPT:NOREF>)
 include(cmake/RelayResources.cmake)
 setup_geode_mod(${PROJECT_NAME} DONT_INSTALL)

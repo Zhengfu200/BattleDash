@@ -11,7 +11,7 @@ namespace battledash {
 enum class SpawnSide : std::uint32_t { Left, Right };
 enum class RoomRole : std::uint32_t { Host = 1, Guest };
 enum class ArenaMapId : std::uint32_t { Classic, GrandArena, Arena67, Arena91, None = 0xffffffffu };
-enum class LobbySkill : std::uint32_t { None, Fireball, Laser, HomingSpike, FreezeFireball };
+enum class LobbySkill : std::uint32_t { None, Fireball, Laser, HomingSpike, FreezeFireball, Bomb, BombBlast };
 enum class SwordSkin : std::uint32_t { Default = 0, Diamond = 1, Ember = 2, Moonsteel = 3, Solar = 4, Void = 5 };
 enum class RoomPhase : std::uint32_t {
     Connecting, Waiting, Loading, Countdown, Playing, NoRoom, Full, WrongArena, Closed, Timeout, Finished,
@@ -69,6 +69,7 @@ struct AvatarState {
 };
 
 inline constexpr std::uint32_t MaxHealth = 4;
+inline constexpr std::uint32_t MaxHealthHalves = MaxHealth * 2;
 inline constexpr std::uint32_t SwingDurationMs = 450;
 inline constexpr std::uint32_t ShieldDurationMs = 450;
 inline constexpr std::uint32_t ShieldCooldownMs = 2500;
@@ -77,13 +78,22 @@ inline constexpr std::uint32_t ReadyRoomArenaVersion = 24;
 inline constexpr std::uint32_t EquippedSkillArenaVersion = 25;
 inline constexpr std::uint32_t SwordSkinArenaVersion = 26;
 inline constexpr std::uint32_t PersistentLaserArenaVersion = 27;
-inline constexpr std::uint32_t Arena91ArenaVersion = 28;
+inline constexpr std::uint32_t GrandArenaDefaultVersion = 29;
+inline constexpr std::uint32_t RebalancedSkillsVersion = 30;
+inline constexpr std::uint32_t DashDamageArenaVersion = 31;
+inline constexpr std::uint32_t MobilitySkillsVersion = 32;
+inline constexpr std::uint32_t BombArenaVersion = 33;
 inline constexpr std::uint32_t CastCooldownMs = 5000;
 inline constexpr std::uint32_t FreezeDurationMs = 3000;
 inline constexpr float FireballSpeed = 450.f;
 inline constexpr float FireballRange = 150.f;
+inline constexpr float FreezeFireballRange = 1800.f;
+inline constexpr auto FreezeFireballFlightMs = static_cast<std::uint32_t>(1000.f * FreezeFireballRange / FireballSpeed);
 inline constexpr float LaserSeconds = 3.f;
 inline constexpr float HomingSeconds = 3.f;
+inline constexpr float BombSeconds = 2.f;
+inline constexpr float BombBlastSeconds = 0.42f;
+inline constexpr float BombBlastRadius = 48.f;
 
 struct EquippedCast {
     std::uint32_t id = 0;
@@ -100,7 +110,7 @@ inline constexpr std::uint32_t DefaultDeathEffect = 1;
 inline constexpr std::uint32_t LastStockDeathEffect = 20;
 
 enum class ArenaSkill : std::uint32_t { None, DualSwords, MiniCube, LongSword, InvincibleShield,
-    QuadSwords, AutoAttack, SuperSpeed, Heal };
+    QuadSwords, AutoAttack, SuperSpeed, Heal, Invisible };
 
 struct SkillState {
     ArenaSkill kind = ArenaSkill::None;
@@ -110,7 +120,7 @@ struct SkillState {
 };
 
 struct FighterState {
-    std::uint32_t health = MaxHealth;
+    std::uint32_t health = MaxHealthHalves; // Half-heart units.
     std::uint32_t life = 0;
     std::chrono::steady_clock::time_point swingEnd{};
     std::chrono::steady_clock::time_point shieldEnd{};
