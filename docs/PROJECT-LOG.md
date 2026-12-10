@@ -2,7 +2,7 @@
 
 ## 当前交接（2026-12-10）
 
-**最近发布版本为 v0.28.8，联机协议 33。本地待验收候选为 v0.30.0，联机协议 35。** 目标环境为 Windows x64、Geometry Dash 2.2091、Geode 6.1.0。v0.30.0 已构建并部署到隔离房主与客机。双端功能仍待开发者实机验收。
+**当前 GitHub 发布版本为 v0.30.0，联机协议 35。** 目标环境为 Windows x64、Geometry Dash 2.2091、Geode 6.1.0。隔离房主和客机均已启动并加载发布包。游戏内功能仍待开发者实机验收。 [GitHub Release](https://github.com/Zhengfu200/BattleDash/releases/tag/v0.30.0)
 
 | 任务 | 当前行为 |
 | --- | --- |
@@ -17,9 +17,9 @@
 ### 实现与验证
 
 - 对局规则在 `server/arena-combat.mjs`，房间与协议在 `server/arena-room.mjs` 和 `src/MatchClientSync.cpp`，竞技场对局由 `src/Arena.cpp` 协调，HUD 与特效分别在 `src/ArenaHud.cpp` 和各 `src/Arena*Effects.cpp`。炸弹判定的地形盒由 `server/bomb-terrain.mjs` 从三张随包地图解析，覆盖已映射的方块、平台和尖刺。
-- v0.28.8 的 Node.js 回归通过 82 项，跳过 1 项需原始 Arena 91 文件的可选复核。Windows Release 构建成功，核对 DLL 和 14 份资源，并从包内读取三张图的炸弹地形。构建包和两端安装包的 SHA-256 均为 `9DC7C9B49F24DA772B90852916066E1289234BA9827C71E4218FD776FFA9EB40`。
-- 安装包位于 `build/windows-2.2091/battledash.multiplayer.geode`。房主与客机启动日志分别为 `Geode 2026-12-10 12.47.10.log` 和 `Geode 2026-12-10 12.47.13.log`，均确认加载 v0.28.8。游戏内实机结果以开发者确认为准。
-- 后续按 [开发工作流](DEVELOPMENT-WORKFLOW.md) 测试、构建、部署并依次启动隔离房主和客机。构建临时文件与下载缓存在 D 盘，外网请求沿用系统代理。同机联机使用 `127.0.0.1`。本轮已验收，双机 LAN 属于另行验证的场景。
+- v0.30.0 的 Node.js 回归通过 85 项，跳过 1 项需原始 Arena 91 文件的可选复核。Windows Release 构建成功并核对 DLL 和 14 份资源。构建包、两端安装包和 GitHub 附件的 SHA-256 均为 `97BB7205ACD074DE2A3B4719765783DFEFAF0EE499201523B67F82F3EC08A18B`。
+- 安装包位于 `build/windows-2.2091/battledash.multiplayer.geode`。房主与客机启动日志分别为 `Geode 2026-12-10 14.58.31.log` 和 `Geode 2026-12-10 14.58.32.log`，均确认加载 v0.30.0。游戏内实机结果以开发者确认为准。
+- 后续按 [开发工作流](DEVELOPMENT-WORKFLOW.md) 测试、构建、部署并依次启动隔离房主和客机。构建临时文件与下载缓存在 D 盘，外网请求沿用系统代理。同机联机使用 `127.0.0.1`。完整对局、双机 LAN 和延迟指标待验收。
 
 <details>
 <summary>历史交接快照（2026-12-05，v0.15.0）</summary>
@@ -527,3 +527,9 @@ BattleDash `v0.15.0` 面向 Windows x64、Geometry Dash `2.2091` 和 Geode `6.1.
 - `src/MatchClient.cpp` 从 727 行缩减到 303 行，负责会话状态、输入意图与远端插值。报文字段、编译期布局校验、收发与验证集中到 440 行的 `src/MatchClientSync.cpp`。新增编译单元已列入 `CMakeLists.txt`，模块入口见 README 的文件导览。候选版本仍为 v0.30.0，使用协议 35。
 - Node.js 回归 85 项通过，1 项因缺少 Arena 91 原始地图跳过。核对迁出的 46 个 C++ 方法体与原实现一致，`git diff --check` 通过。Windows Release 编译、链接、打包通过。包内清单、DLL、14 份资源及中继脚本与本地文件一致。构建包与两份安装包的 SHA-256 均为 `97BB7205ACD074DE2A3B4719765783DFEFAF0EE499201523B67F82F3EC08A18B`。
 - 隔离房主 PID 40788 和客机 PID 16408 均已启动且可响应。房主日志 `Geode 2026-12-10 14.58.31.log`、客机日志 `Geode 2026-12-10 14.58.32.log` 确认加载 v0.30.0，主菜单、对局和输入钩子均已注册。建房、加入、选图、准备、开局、HUD、技能特效、结算及重赛待开发者实机验收。
+
+## 2026-12-10｜发布 v0.30.0
+
+- 源码已推送至 `Zhengfu200/BattleDash` 的 `main`。GitHub 标签 `v0.30.0` 指向发布提交 `1f58ac0`，安装文档指向新版下载。 [发布提交](https://github.com/Zhengfu200/BattleDash/commit/1f58ac0ad3008f3279d9e555fc297c82ebce1169)
+- 发布提交的 GitHub CI 已通过，本地回归 85 项通过并跳过 1 项可选复核。GitHub 已将 v0.30.0 标为 Latest，附件 `battledash.multiplayer.geode` 为 38,179,266 字节，服务端报告的 SHA-256 与隔离双开使用的构建包一致。 [GitHub CI](https://github.com/Zhengfu200/BattleDash/actions/runs/48492678142) · [GitHub Release](https://github.com/Zhengfu200/BattleDash/releases/tag/v0.30.0)
+- 发布说明记录了自动化、构建和双端加载结果。完整对局、双机 LAN 和端到端延迟待开发者验收。
