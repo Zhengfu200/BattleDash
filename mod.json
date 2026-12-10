@@ -3,7 +3,7 @@
     "gd": { "win": "2.2091" },
     "id": "battledash.multiplayer",
     "name": "BattleDash",
-    "version": "v0.28.8",
+    "version": "v0.30.0",
     "developer": "BattleDash",
     "description": "Duel in two-player LAN matches on arenas included with BattleDash.",
     "resources": {
@@ -29,6 +29,16 @@
             "name": "Enable multiplayer",
             "type": "bool",
             "default": true
+        },
+        "network-diagnostics": {
+            "name": "Log network diagnostics",
+            "type": "bool",
+            "default": false
+        },
+        "legacy-remote-smoothing": {
+            "name": "Use legacy remote smoothing",
+            "type": "bool",
+            "default": false
         },
         "server-address": {
             "name": "Server IPv4 address",

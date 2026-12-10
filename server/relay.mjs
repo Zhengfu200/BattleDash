@@ -143,4 +143,5 @@ socket.on('listening', () => {
 });
 
 setInterval(() => removeExpired(performance.now()), 500).unref();
+setInterval(() => arena.tick(performance.now()), 1000 / 60).unref();
 socket.bind(port, values.host);

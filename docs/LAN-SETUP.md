@@ -2,7 +2,7 @@
 
 适用于 Windows x64、Geometry Dash **2.2091** 和 Geode **6.1.0**。房主和客机都只需安装同一份 `.geode`。中继随模组分发，由游戏自动启动。
 
-v0.28.8 使用协议 33。请在两端安装同一版本。先完全退出游戏，再把下载的 `battledash.multiplayer.geode` 复制到几何冲刺安装目录的 `geode/mods`。Steam 可通过库内右键游戏 → **管理 → 浏览本地文件** 找到游戏安装目录。已有同名文件时，用新版本替换。启动后，游戏主菜单应出现 **BattleDash**。[下载 v0.28.8 安装包](https://github.com/Zhengfu200/BattleDash/releases/download/v0.28.8/battledash.multiplayer.geode)
+v0.30.0 使用协议 35。请在两端安装同一版本。先完全退出游戏，再把下载的 `battledash.multiplayer.geode` 复制到几何冲刺安装目录的 `geode/mods`。Steam 可通过库内右键游戏 → **管理 → 浏览本地文件** 找到游戏安装目录。已有同名文件时，用新版本替换。启动后，游戏主菜单应出现 **BattleDash**。[下载 v0.30.0 安装包](https://github.com/Zhengfu200/BattleDash/releases/download/v0.30.0/battledash.multiplayer.geode)
 
 ## 内置地图联机
 

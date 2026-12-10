@@ -2,7 +2,7 @@
 
 ## 当前交接（2026-12-10）
 
-**当前发布版本为 v0.28.8，联机协议 33。** 目标环境为 Windows x64、Geometry Dash 2.2091、Geode 6.1.0。开发者已确认本次发布前的实机验收完成。双端联机使用相同版本。
+**最近发布版本为 v0.28.8，联机协议 33。本地待验收候选为 v0.30.0，联机协议 35。** 目标环境为 Windows x64、Geometry Dash 2.2091、Geode 6.1.0。v0.30.0 已构建并部署到隔离房主与客机。双端功能仍待开发者实机验收。
 
 | 任务 | 当前行为 |
 | --- | --- |
@@ -16,7 +16,7 @@
 
 ### 实现与验证
 
-- 对局规则在 `server/arena-combat.mjs`，房间与协议在 `server/arena-room.mjs` 和 `src/MatchClient.*`，双端显示在 `src/Arena.cpp`。炸弹判定的地形盒由 `server/bomb-terrain.mjs` 从三张随包地图解析，覆盖已映射的方块、平台和尖刺。
+- 对局规则在 `server/arena-combat.mjs`，房间与协议在 `server/arena-room.mjs` 和 `src/MatchClientSync.cpp`，竞技场对局由 `src/Arena.cpp` 协调，HUD 与特效分别在 `src/ArenaHud.cpp` 和各 `src/Arena*Effects.cpp`。炸弹判定的地形盒由 `server/bomb-terrain.mjs` 从三张随包地图解析，覆盖已映射的方块、平台和尖刺。
 - v0.28.8 的 Node.js 回归通过 82 项，跳过 1 项需原始 Arena 91 文件的可选复核。Windows Release 构建成功，核对 DLL 和 14 份资源，并从包内读取三张图的炸弹地形。构建包和两端安装包的 SHA-256 均为 `9DC7C9B49F24DA772B90852916066E1289234BA9827C71E4218FD776FFA9EB40`。
 - 安装包位于 `build/windows-2.2091/battledash.multiplayer.geode`。房主与客机启动日志分别为 `Geode 2026-12-10 12.47.10.log` 和 `Geode 2026-12-10 12.47.13.log`，均确认加载 v0.28.8。游戏内实机结果以开发者确认为准。
 - 后续按 [开发工作流](DEVELOPMENT-WORKFLOW.md) 测试、构建、部署并依次启动隔离房主和客机。构建临时文件与下载缓存在 D 盘，外网请求沿用系统代理。同机联机使用 `127.0.0.1`。本轮已验收，双机 LAN 属于另行验证的场景。
@@ -510,3 +510,20 @@ BattleDash `v0.15.0` 面向 Windows x64、Geometry Dash `2.2091` 和 Geode `6.1.
 - README.md 增加仓库文件导览，说明 C++ 客户端、Node.js 中继、地图素材、构建配置、测试工具和协作文档的职责。更新主动技能说明以区分炸弹的地形碰撞和其他四种技能，并区分 v0.28.2 下载链接与本地验收的 v0.28.8。
 - 通过系统代理确认 haoma0621/BattleDash 是本地 origin，Zhengfu200/BattleDash 是其上游。仅更新 GitHub README 的推送请求未获批准，改动保存在本地。
 - 核对导览内的相对链接及 git diff --check。此次只更新文档，实机验收状态沿用 v0.28.8。
+
+## 2026-12-10｜v0.30.0 联机核心优化
+
+- 按联机核心审查方案实施 v0.29 与 v0.30 优化，发布版仍是 v0.28.8。v0.30.0 协议 35 沿用 352 字节前缀，在末尾扩展为 376 字节，用独立输入确认号、服务器 Tick、快照序号、服务器毫秒时间及远端位姿世代标识区分输入和快照。协议 34 保留 352 字节报文。
+- `server/arena-combat.mjs` 为协议 34/35 保存最多 500 ms 位姿历史。Super Speed 使用双方同一时间段内的相对轨迹检测碰撞，结果不依赖同一组移动样本的处理顺序。Bomb 使用爆点时的历史位姿判定范围与护盾，补齐超过原 100 ms 扫描窗的爆点伤害。协议 35 额外用历史姿态采样处理挥剑和追踪技能。
+- `server/arena-room.mjs` 将协议 35 战斗结算从输入接收路径移至 60 Hz 中继 Tick，并用服务器单调时钟向两个席位广播同序号快照。输入和移动事件由每条请求采集。服务器延迟时每次最多补跑四步，超出部分跳过并前移 Tick。重赛重新初始化 Tick。
+- `src/MatchClient.*` 将 60 Hz 更新启用于协议 34/35，对局外保持 20 Hz。调度按固定截止时间推进，不将新截止时间重置为本帧时间。协议 35 将服务器序号与客户端输入确认拆开，并在回合、生命或传送世代变化时清空远端缓冲。客户端依据服务器时间戳建立位姿采样时序，在 33 ms 缓冲位置插值，最多外推 30 ms。传送标志从 Geometry Dash 的 `m_wasTeleported` 变化生成。指数平滑系数 40 为默认，设置 `legacy-remote-smoothing` 可恢复 18。默认关闭的 `network-diagnostics` 每秒记录发送与回复频率、带游戏帧轮询的往返时间、到包抖动、回复年龄和序号缺口。
+- 相关文件：`server/arena-combat.mjs`、`server/arena-room.mjs`、`server/relay.mjs`、`server/arena-room.test.mjs`、`src/MatchClient.cpp`、`src/MatchClient.hpp`、`src/Arena.cpp`、`mod.json`。
+- 验证：Node.js 24.18.0 全部 86 项通过 85 项、失败 0 项，1 项因缺少 Arena 91 原始图跳过。新增覆盖同时间双人轨迹的到包顺序、160 ms 间隔下炸弹命中与盾、协议 35 固定 Tick 及向双方发送相同 Tick 和序号。Windows Release 构建及 Geode 打包成功，包内模组清单与三份中继脚本和源码一致。SHA-256 为 `E994D5FFDFB4806704FC15C24C27E7F8965F3B922B0E8DAF2ACA3EDBF4915AAA`，构建包和房主、客机安装包相同。`git diff --check` 通过。
+- 隔离房主 PID 38244、客机 PID 21684 均有可响应的 Geometry Dash 窗口。两端 `Geode 2026-12-10 14.43.55.log` 确认加载 v0.30.0 和 BattleDash 对局钩子。现将窗口交给开发者进行建房、加入、选图、准备、开局、技能、命中、格挡、复活和重赛验收。双机 LAN、60 Hz 实测更新率、P95 位姿年龄及不对称延迟下的公平性均待开发者实机验收。
+
+## 2026-12-10｜拆分竞技场客户端源码
+
+- `src/Arena.cpp` 从 2,920 行缩减到 778 行，负责 PlayLayer 对局生命周期、每帧协调和共用同一局状态的输入钩子。关卡装配、房间入口、准备页、结算弹窗、HUD、角色特效、剑特效与主动技能特效由各自的 .cpp 实现。跨文件调用通过头文件声明，关卡绑定和房间弹窗的内部状态由各自实现文件管理。
+- `src/MatchClient.cpp` 从 727 行缩减到 303 行，负责会话状态、输入意图与远端插值。报文字段、编译期布局校验、收发与验证集中到 440 行的 `src/MatchClientSync.cpp`。新增编译单元已列入 `CMakeLists.txt`，模块入口见 README 的文件导览。候选版本仍为 v0.30.0，使用协议 35。
+- Node.js 回归 85 项通过，1 项因缺少 Arena 91 原始地图跳过。核对迁出的 46 个 C++ 方法体与原实现一致，`git diff --check` 通过。Windows Release 编译、链接、打包通过。包内清单、DLL、14 份资源及中继脚本与本地文件一致。构建包与两份安装包的 SHA-256 均为 `97BB7205ACD074DE2A3B4719765783DFEFAF0EE499201523B67F82F3EC08A18B`。
+- 隔离房主 PID 40788 和客机 PID 16408 均已启动且可响应。房主日志 `Geode 2026-12-10 14.58.31.log`、客机日志 `Geode 2026-12-10 14.58.32.log` 确认加载 v0.30.0，主菜单、对局和输入钩子均已注册。建房、加入、选图、准备、开局、HUD、技能特效、结算及重赛待开发者实机验收。

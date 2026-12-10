@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(BattleDash VERSION 0.28.8 LANGUAGES CXX)
+project(BattleDash VERSION 0.30.0 LANGUAGES CXX)
 
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "BattleDash currently targets 64-bit Windows.")
@@ -18,9 +18,25 @@ set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 
 add_subdirectory("${GEODE_SDK}" "${CMAKE_CURRENT_BINARY_DIR}/geode")
 add_library(${PROJECT_NAME} SHARED
-    src/main.cpp src/RelayClient.cpp src/UdpSocket.cpp src/Arena.cpp src/MatchClient.cpp
-    src/ArenaAppearance.cpp src/ArenaHitEffects.cpp src/RoomBrowser.cpp src/EmbeddedRelay.cpp
+    src/main.cpp
+    src/Arena.cpp
+    src/ArenaAppearance.cpp
+    src/ArenaAvatarEffects.cpp
+    src/ArenaHitEffects.cpp
+    src/ArenaHud.cpp
+    src/ArenaLevel.cpp
+    src/ArenaLobby.cpp
     src/ArenaMaps.cpp
+    src/ArenaResultPopup.cpp
+    src/ArenaRoomUi.cpp
+    src/ArenaSkillEffects.cpp
+    src/ArenaSwordEffects.cpp
+    src/EmbeddedRelay.cpp
+    src/MatchClient.cpp
+    src/MatchClientSync.cpp
+    src/RelayClient.cpp
+    src/RoomBrowser.cpp
+    src/UdpSocket.cpp
 )
 set_source_files_properties(src/UdpSocket.cpp src/EmbeddedRelay.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 target_link_libraries(${PROJECT_NAME} ws2_32 iphlpapi)

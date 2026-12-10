@@ -14,7 +14,8 @@ const shieldRules = { ...networkRules, version: 10, shield: true, effects: true 
 
 function fixture(options) {
     let reply;
-    const socket = { send: packet => { reply = packet; } };
+    let sentPackets = [];
+    const socket = { send: packet => { reply = packet; sentPackets.push(Buffer.from(packet)); } };
     const arena = createArenaRoom(socket, (sequence, previous) => {
         const delta = (sequence - previous) >>> 0;
         return delta !== 0 && delta < 0x80000000;
@@ -25,9 +26,9 @@ function fixture(options) {
         appearance = false, icon = 1, primary = 0xffffff, secondary = 0xffffff, glow = 0,
         deathEffects = false, deathEffect = 1, lobby = false, lobbyEpoch = 0, lobbyReady = 0, network = false, rtt = 0,
         shield = false, shieldRequest = 0, map = false, loadedMap = 0xffffffff, selection = 0xffffffff, environmentDeath = 0,
-        avatarFlags = 1, rotation = 0, lobbySkill = 0, castRequest = 0, swordSkin = 0,
+        avatarFlags = 1, rotation = 0, lobbySkill = 0, castRequest = 0, swordSkin = 0, poseGeneration = 0,
     } = {}) => {
-        const packet = Buffer.alloc(map ? version >= 26 ? 352 : version >= 25 ? 344 : 264 :
+        const packet = Buffer.alloc(map ? version >= 35 ? 376 : version >= 26 ? 352 : version >= 25 ? 344 : 264 :
             shield ? 256 : network ? 240 : lobby ? 224 : deathEffects ? 216 : appearance ? 200 : effects ? 192 : rounds ? 112 : point ? 96 : combat ? 88 : 64);
         packet.writeUInt32LE(magic, 0);
         packet.writeUInt32LE(seq, 4);
@@ -68,6 +69,7 @@ function fixture(options) {
         }
         if (packet.length >= 344) packet.writeUInt32LE(castRequest, 264);
         if (packet.length === 352) packet.writeUInt32LE(swordSkin, 344);
+        if (packet.length >= 376) packet.writeUInt32LE(poseGeneration, 352);
         reply = undefined;
         assert.equal(arena.handle(packet, { address: '127.0.0.1', port: player.port }, now), true);
         if (!reply) return undefined;
@@ -129,8 +131,17 @@ function fixture(options) {
                 self: cast(296), peer: cast(320),
             };
         }
-        if (reply.length === 352) result.swordSkins = [reply.readUInt32LE(344), reply.readUInt32LE(348)];
+        if (reply.length >= 352) result.swordSkins = [reply.readUInt32LE(344), reply.readUInt32LE(348)];
+        if (reply.length >= 376) result.snapshot = {
+            inputAck: reply.readUInt32LE(352), tick: reply.readUInt32LE(356),
+            sequence: reply.readUInt32LE(360), time: reply.readUInt32LE(364), peerGeneration: reply.readUInt32LE(368),
+        };
         return result;
+    };
+    send.tick = now => {
+        sentPackets = [];
+        arena.tick(now);
+        return sentPackets;
     };
     send.query = now => {
         const packet = Buffer.alloc(16);
@@ -295,7 +306,10 @@ function startNetworkMatch(rules = networkRules, mapId = 0, options = {}) {
     send(guest, ++seq[1], 30, { ...fields, lobbySkill: guestSkill, lobbyReady: 1 });
     send(host, ++seq[0], 40, { ...fields, flags: 1, rtt: 19 });
     send(guest, ++seq[1], 50, { ...fields, flags: 1, rtt: 84 });
-    return (player, now, update = {}) => send(player, ++seq[player.role - 1], now, { ...fields, flags: 1, ...update });
+    const update = (player, now, avatar = {}) =>
+        send(player, ++seq[player.role - 1], now, { ...fields, flags: 1, ...avatar });
+    update.tick = now => send.tick(now);
+    return update;
 }
 
 const arenaWithSpike = { ...shieldRules, version: 11 };
@@ -664,6 +678,42 @@ test('bomb follows an arc, detonates on Arena 91 terrain and applies one shared 
         assert.equal(hostView.peerHp, victim.hp);
         assert.equal(send(guest, 4500, target).equipped.peer.id, 0);
     }
+});
+
+test('protocol 34 uses the pose at the bomb impact through 160 ms packet gaps', () => {
+    for (const [targetX, shield, expectedHp] of [[4670, false, 6], [4670, true, 8], [4850, false, 8]]) {
+        const send = startNetworkMatch({ ...equippedRoom, version: 34 }, 3, {
+            loadouts: [equippedSkill.bomb, 0],
+        });
+        const target = { x: targetX, y: 285 };
+        send(guest, 3050, target);
+        send(host, 3051, { x: 4425, y: 285, castRequest: 1 });
+        for (const at of [3211, 3371, 3531, 3691, 3851]) {
+            send(host, at - 1, { x: 4425, y: 285 });
+            send(guest, at, { ...target, shieldRequest: shield && at === 3531 ? 1 : 0 });
+        }
+        const victim = send(guest, 3910, target);
+        assert.equal(victim.equipped.peer.kind, equippedSkill.bombBlast);
+        assert.equal(victim.hp, expectedHp);
+        assert.equal(victim.hits.length, targetX === 4670 ? 1 : 0);
+        assert.deepEqual(send(host, 3935, { x: 4425, y: 285 }).hits, victim.hits);
+    }
+});
+
+test('protocol 35 advances on server ticks and broadcasts one shared snapshot to both seats', () => {
+    const rules = { ...equippedRoom, version: 35 };
+    const send = startNetworkMatch(rules, 3, { loadouts: [equippedSkill.bomb, 0] });
+    send(host, 3055, { x: 4425, y: 285, poseGeneration: 2, castRequest: 1 });
+    send(guest, 3056, { x: 4670, y: 285 });
+    const snapshots = send.tick(3068);
+    assert.equal(snapshots.length, 2);
+    assert.ok(snapshots.every(packet => packet.length === 376));
+    assert.equal(snapshots[0].readUInt32LE(4), snapshots[1].readUInt32LE(4));
+    assert.equal(snapshots[0].readUInt32LE(356), snapshots[1].readUInt32LE(356));
+    assert.ok(snapshots[0].readUInt32LE(356) > 0);
+    assert.equal(snapshots[0].readUInt32LE(360), snapshots[0].readUInt32LE(4));
+    assert.ok(snapshots[0].readUInt32LE(352) > 2);
+    assert.equal(snapshots[1].readUInt32LE(368), 2);
 });
 
 test('freeze anchors the victim for three seconds and discards actions while frozen', () => {
@@ -1403,6 +1453,28 @@ test('Super Speed contact can be blocked and ignores standing still and teleport
     frame(125, { left: { x: 365 } });
     assert.equal(right.hp, 0);
     assert.equal(events.at(-1).lethal, true);
+});
+
+test('timed Super Speed uses both trajectories regardless of arrival order at each time', () => {
+    for (const [leftEnd, rightEnd, expected] of [[340, 371, 4], [360, 386, 3.5]]) {
+        for (const reverse of [false, true]) {
+            const combat = createCombat(false, undefined, false, false, true, false, [], 1);
+            const [left, right] = combat.fighters;
+            const skills = [arenaSkill.superSpeed, arenaSkill.none];
+            grantSkills(combat, 0, () => skills.shift());
+            const isNewer = (a, b) => a > b;
+            for (const [at, xs] of [[0, [300, 331]], [40, [leftEnd, rightEnd]]]) {
+                for (const side of reverse ? [1, 0] : [0, 1]) {
+                    const packet = Buffer.alloc(88);
+                    packet.writeFloatLE(xs[side], 36);
+                    packet.writeUInt32LE(1, 60);
+                    acceptCombatInput(side === 0 ? left : right, packet, true, true, at, isNewer);
+                    advanceCombat(combat, at);
+                }
+            }
+            assert.equal(right.hp, expected);
+        }
+    }
 });
 
 test('protocol 31 sends the same half-heart health to both seats', () => {

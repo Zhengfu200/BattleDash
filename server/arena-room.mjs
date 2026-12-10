@@ -33,6 +33,7 @@ const mapPacketSize = shieldPacketSize + 8;
 const equippedSkillPacketSize = mapPacketSize + 80;
 // Protocol 26 appends the requested skin (and a reserved word), or the two confirmed skins in seat order.
 const swordSkinPacketSize = equippedSkillPacketSize + 8;
+const snapshotPacketSize = swordSkinPacketSize + 24;
 const swordSkinOffset = equippedSkillPacketSize;
 const lastSwordSkin = 5;
 const castOffset = mapPacketSize + 32;
@@ -61,6 +62,8 @@ const rebalancedSkillsVersion = 30;
 const dashDamageArenaVersion = 31;
 const mobilitySkillsVersion = 32;
 const bombArenaVersion = 33;
+const timedCombatArenaVersion = 34;
+const snapshotArenaVersion = 35;
 const floorSpikeArenaVersion = 11;
 const mapsArenaVersion = 12;
 const killScoreArenaVersion = 13;
@@ -102,7 +105,8 @@ function newCombat(version, mapId = 0) {
             equippedSkillArenaVersion, swordSkinArenaVersion, persistentLaserArenaVersion, arena91Version].includes(version);
     return createCombat(hasDefaultSpike, bundledArenaSpawns[mapId], version >= persistentLaserArenaVersion,
         version >= rebalancedSkillsVersion, version >= dashDamageArenaVersion, version >= mobilitySkillsVersion,
-        version >= bombArenaVersion ? bombTerrainForMap(mapId) : []);
+        version >= bombArenaVersion ? bombTerrainForMap(mapId) : [],
+        version >= snapshotArenaVersion ? 2 : Number(version >= timedCombatArenaVersion));
 }
 
 function inLobby(room) {
@@ -182,6 +186,7 @@ function writeEquippedSkills(response, fighter, opponent, now) {
 export function createArenaRoom(socket, isNewer,
     { localHostOnly = false, drawSkill = lastSkill => randomInt(1, lastSkill + 1) } = {}) {
     let room;
+    let snapshotSequence = 0;
     const retired = new Map();
 
     function retire(member, now, reason = closeReason.none) {
@@ -242,7 +247,8 @@ export function createArenaRoom(socket, isNewer,
             socket.send(response, sender.port, sender.address, () => {});
             return true;
         }
-        const withSwordSkins = packet.length === swordSkinPacketSize;
+        const withSnapshots = packet.length === snapshotPacketSize;
+        const withSwordSkins = packet.length === swordSkinPacketSize || withSnapshots;
         const withEquippedSkills = withSwordSkins || packet.length === equippedSkillPacketSize;
         const withMap = withEquippedSkills || packet.length === mapPacketSize;
         const withShield = withMap || packet.length === shieldPacketSize;
@@ -275,10 +281,11 @@ export function createArenaRoom(socket, isNewer,
         expire(now);
         const side = role === hostRole ? 0 : 1;
         const endpoint = `${sender.address}:${sender.port}`;
-        function reply(status, id, match = null, delay = 0, peer = invisible, peerGlow = 0) {
+        function reply(status, id, match = null, delay = 0, peer = invisible, peerGlow = 0, snapshot = null) {
+            const snapshotNow = snapshot?.at ?? now;
             const response = Buffer.alloc(packet.length);
             response.writeUInt32LE(magic, 0);
-            response.writeUInt32LE(sequence, 4);
+            response.writeUInt32LE(snapshot?.sequence ?? sequence, 4);
             response.writeBigUInt64LE(session, 8);
             response.writeBigUInt64LE(id, 16);
             response.writeUInt32LE(status, 24);
@@ -294,24 +301,24 @@ export function createArenaRoom(socket, isNewer,
                 response.writeUInt32LE(opponent.hp * healthScale, 68);
                 response.writeUInt32LE(self.life, 72);
                 if (status !== phase.finished) {
-                    response.writeUInt32LE(swingRemaining(self, now), 76);
-                    response.writeUInt32LE(swingRemaining(opponent, now), 80);
+                    response.writeUInt32LE(swingRemaining(self, snapshotNow), 76);
+                    response.writeUInt32LE(swingRemaining(opponent, snapshotNow), 80);
                 }
                 response.writeUInt32LE(opponent.life, 84);
                 if (withShield) {
                     if (status === phase.playing) {
-                        response.writeUInt32LE(shieldRemaining(self, now), shieldOffset);
-                        response.writeUInt32LE(shieldRemaining(opponent, now), shieldOffset + 4);
-                        response.writeUInt32LE(shieldCooldownRemaining(self, now), shieldOffset + 8);
+                        response.writeUInt32LE(shieldRemaining(self, snapshotNow), shieldOffset);
+                        response.writeUInt32LE(shieldRemaining(opponent, snapshotNow), shieldOffset + 4);
+                        response.writeUInt32LE(shieldCooldownRemaining(self, snapshotNow), shieldOffset + 8);
                     }
                     response.writeUInt32LE(self.lastShieldRequest, shieldOffset + 12);
                 }
                 if (withSkills && status === phase.playing) {
-                    const roundElapsed = now - match.startAt;
-                    response.writeUInt32LE(skillWord(self, now, version), selfSkillOffset);
-                    response.writeUInt32LE(skillWord(opponent, now, version), peerSkillOffset);
+                    const roundElapsed = snapshotNow - match.startAt;
+                    response.writeUInt32LE(skillWord(self, snapshotNow, version), selfSkillOffset);
+                    response.writeUInt32LE(skillWord(opponent, snapshotNow, version), peerSkillOffset);
                     response.writeUInt32LE(Math.ceil(skillRefreshMs - roundElapsed % skillRefreshMs), skillRefreshOffset);
-                    if (withEquippedSkills) writeEquippedSkills(response, self, opponent, now);
+                    if (withEquippedSkills) writeEquippedSkills(response, self, opponent, snapshotNow);
                 }
             }
             if (match?.scores) {
@@ -352,10 +359,17 @@ export function createArenaRoom(socket, isNewer,
                 }
             }
             if (match && withMap) response.writeUInt32LE(match.mapId, mapOffset);
+            if (withSnapshots) {
+                response.writeUInt32LE(snapshot ? match.players[side].sequence : sequence, 352);
+                response.writeUInt32LE(snapshot?.tick ?? 0, 356);
+                response.writeUInt32LE(snapshot?.sequence ?? 0, 360);
+                response.writeUInt32LE(snapshot?.time ?? 0, 364);
+                response.writeUInt32LE(snapshot ? match?.combat?.fighters[1 - side]?.poseGeneration ?? 0 : 0, 368);
+            }
             if (withNetwork) {
                 const opponent = match?.players[1 - side];
                 response.writeUInt32LE(opponent?.rttMs ?? 0, networkRttOffset);
-                response.writeUInt32LE(opponent ? Math.ceil(now - opponent.lastSeen) : staleAfterMs, peerSilenceOffset);
+                response.writeUInt32LE(opponent ? Math.max(0, Math.ceil(snapshotNow - opponent.lastSeen)) : staleAfterMs, peerSilenceOffset);
                 if (status === phase.closed) {
                     response.writeUInt32LE(retired.get(session)?.reason ?? closeReason.none, closeReasonOffset);
                 }
@@ -408,6 +422,7 @@ export function createArenaRoom(socket, isNewer,
             glow: 0, deathEffect: 0, lobbySkill: 0, swordSkin: 0,
         };
         member.sequence = sequence;
+        member.snapshotReply = reply;
         member.lastSeen = now;
         if (withNetwork) {
             const rttMs = packet.readUInt32LE(networkRttOffset);
@@ -474,7 +489,13 @@ export function createArenaRoom(socket, isNewer,
             const deathEffect = withDeathEffects && member.loaded ? packet.readUInt32LE(deathEffectOffset) : 0;
             member.deathEffect = deathEffect <= lastStockDeathEffect ? deathEffect : 0;
         }
-        if (member.loaded && peer?.loaded && room.startAt === null) room.startAt = now + countdownMs;
+        if (member.loaded && peer?.loaded && room.startAt === null) {
+            room.startAt = now + countdownMs;
+            if (room.version >= snapshotArenaVersion) {
+                room.nextTickAt = room.startAt;
+                room.tickNumber = 0;
+            }
+        }
 
         const remaining = room.startAt === null ? 0 : Math.max(0, Math.ceil(room.startAt - now));
         let status = peer ? phase.loading : phase.waiting;
@@ -495,7 +516,7 @@ export function createArenaRoom(socket, isNewer,
                 const shieldRequest = withShield ? packet.readUInt32LE(shieldOffset) : 0;
                 const castRequest = withEquippedSkills ? packet.readUInt32LE(mapPacketSize) : 0;
                 acceptCombatInput(fighters[side], packet, member.loaded, status === phase.playing, now, isNewer,
-                    shieldRequest, castRequest);
+                    shieldRequest, castRequest, withSnapshots ? packet.readUInt32LE(352) : undefined);
                 if (status === phase.playing) {
                     const onHit = hit => {
                         if (hit.lethal && room.scores) ++room.scores[1 - hit.victim];
@@ -504,7 +525,7 @@ export function createArenaRoom(socket, isNewer,
                             recordHit(room.hits, { ...hit, deathEffect });
                         }
                     };
-                    advanceCombat(room.combat, now, onHit);
+                    if (room.version < snapshotArenaVersion) advanceCombat(room.combat, now, onHit);
                     if (member.loaded && withMap && room.version >= bundledArenaVersion && room.mapId !== 0 &&
                         packet.readUInt32LE(environmentDeathOffset) === 1) {
                         reportEnvironmentDeath(fighters[side], packet, now, onHit);
@@ -519,9 +540,62 @@ export function createArenaRoom(socket, isNewer,
             if (peer?.loaded) peerAvatar = combatAvatar(fighters[1 - side], peerAvatar, now);
         }
         if (room.round?.winner) status = phase.finished;
-        reply(status, room.id, room, remaining, peerAvatar, peer?.loaded ? peer.glow : 0);
+        if (!(withSnapshots && status === phase.playing)) {
+            reply(status, room.id, room, remaining, peerAvatar, peer?.loaded ? peer.glow : 0);
+        }
         return true;
     }
 
-    return { handle, expire };
+    function tick(now) {
+        if (!room || room.version < snapshotArenaVersion || room.startAt === null || now < room.startAt) return;
+        const step = 1000 / 60;
+        room.tickNumber ??= 0;
+        room.nextTickAt ??= room.startAt;
+        let steps = 0;
+        while (now >= room.nextTickAt && steps < 4) {
+            const at = room.nextTickAt;
+            if (!room.round?.winner) {
+                const interval = Math.floor((at - room.startAt) / skillRefreshMs);
+                const drawAt = room.startAt + interval * skillRefreshMs;
+                if (interval > 0 && drawAt !== room.combat.skillDrawAt) {
+                    const lastSkill = room.version >= mobilitySkillsVersion ? arenaSkill.invisible :
+                        room.version >= expandedSkillArenaVersion ? arenaSkill.heal : arenaSkill.invincibleShield;
+                    grantSkills(room.combat, drawAt, () => drawSkill(lastSkill));
+                }
+                const onHit = hit => {
+                    if (hit.lethal && room.scores) ++room.scores[1 - hit.victim];
+                    if (room.hits) {
+                        const deathEffect = hit.lethal ? room.players[hit.victim].deathEffect : 0;
+                        recordHit(room.hits, { ...hit, deathEffect });
+                    }
+                };
+                advanceCombat(room.combat, at, onHit);
+                if (room.round && room.scores) {
+                    const [left, right] = room.scores;
+                    if (left >= winScore && left > right) room.round.winner = hostRole;
+                    if (right >= winScore && right > left) room.round.winner = guestRole;
+                }
+            }
+            room.nextTickAt += step;
+            ++room.tickNumber;
+            ++snapshotSequence;
+            ++steps;
+        }
+        if (now >= room.nextTickAt) {
+            room.nextTickAt = now + step;
+            ++room.tickNumber;
+            ++snapshotSequence;
+        }
+        for (const [side, member] of room.players.entries()) {
+            if (!isPresent(member, now) || !member.snapshotReply) continue;
+            const opponent = room.players[1 - side];
+            const status = room.round?.winner ? phase.finished : phase.playing;
+            const avatar = opponent?.loaded ? combatAvatar(room.combat.fighters[1 - side], opponent.avatar, now) : invisible;
+            member.snapshotReply(status, room.id, room, Math.max(0, Math.ceil(room.startAt - now)), avatar,
+                opponent?.glow ?? 0, { sequence: snapshotSequence, tick: room.tickNumber,
+                    time: Math.floor(now) >>> 0, at: now });
+        }
+    }
+
+    return { handle, expire, tick };
 }

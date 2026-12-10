@@ -2,7 +2,7 @@
 
 适用于 Windows x64、Geometry Dash **2.2091** 和 Geode **6.1.0**。
 
-[下载 BattleDash v0.28.8](https://github.com/Zhengfu200/BattleDash/releases/download/v0.28.8/battledash.multiplayer.geode)。v0.28.8 使用协议 33，同一房间的两端需要安装相同版本。
+[下载 BattleDash v0.30.0](https://github.com/Zhengfu200/BattleDash/releases/download/v0.30.0/battledash.multiplayer.geode)。v0.30.0 使用协议 35，同一房间的两端需要安装相同版本。
 
 开发进度与验收记录见 [项目交接日志](docs/PROJECT-LOG.md)。
 从代码修改到本地双开交接的步骤见 [开发工作流](docs/DEVELOPMENT-WORKFLOW.md)。
@@ -43,7 +43,7 @@
 
 房主可在准备页的 **Change Map** 中选择 **BD Grand Arena**（默认）、**BD Arena 67** 或 **BD Arena 91**。双方从各自的模组资源加载同一张图。BD Arena 67 和 BD Arena 91 有青橙双方重生点，并保留地图中的原版 Orb、Pad 和其他机关。选图步骤见 [内置地图联机](docs/LAN-SETUP.md#内置地图联机)。
 
-准备页在左右两侧显示相向持剑的房主和客机。用 **Sword Skin** 的左右箭头循环切换 **Default**、**Diamond**、**Ember**、**Moonsteel**、**Solar** 和 **Void**。两端同步显示各自装备的剑，游戏会记住上一次确认的选择。当前源码（v0.28.8）使用协议 33，联机双方需要安装相同版本。
+准备页在左右两侧显示相向持剑的房主和客机。用 **Sword Skin** 的左右箭头循环切换 **Default**、**Diamond**、**Ember**、**Moonsteel**、**Solar** 和 **Void**。两端同步显示各自装备的剑，游戏会记住上一次确认的选择。
 
 ### 主动技能
 
@@ -95,5 +95,7 @@ cmake --build build/windows-2.2091
 | [`mod.json`](mod.json)、[`CMakeLists.txt`](CMakeLists.txt)、[`cmake/RelayResources.cmake`](cmake/RelayResources.cmake) | 定义模组版本、Geode 与游戏兼容性、Windows 构建，以及打包地图、贴图和固定版本中继运行时的规则。 |
 | [`start-lan.cmd`](start-lan.cmd)、[`.github/workflows/ci.yml`](.github/workflows/ci.yml) | 分别用于手动启动 LAN 中继和在 GitHub Actions 上运行回归。 |
 | [`docs/`](docs)、[`AGENTS.md`](AGENTS.md) | 安装与验收步骤、开发工作流、版本交接记录和项目协作约定。 |
+
+C++ 客户端按功能组织。修改对局生命周期或输入钩子时查看 [`Arena.cpp`](src/Arena.cpp)。房间列表、准备页和结算界面分别在 [`ArenaRoomUi.cpp`](src/ArenaRoomUi.cpp)、[`ArenaLobby.cpp`](src/ArenaLobby.cpp) 和 [`ArenaResultPopup.cpp`](src/ArenaResultPopup.cpp)。关卡装配在 [`ArenaLevel.cpp`](src/ArenaLevel.cpp)，对局 HUD 和特效由 [`ArenaHud.cpp`](src/ArenaHud.cpp) 及各 `Arena*Effects.cpp` 实现。[`MatchClient.cpp`](src/MatchClient.cpp) 管理客户端状态和远端插值，[`MatchClientSync.cpp`](src/MatchClientSync.cpp) 实现报文格式、收发和校验。
 
 `resources/relay/`、`build/` 和 `.tools/` 由本地构建或测试环境生成，分别保存中继打包资源、构建产物和隔离实例。

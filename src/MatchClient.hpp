@@ -4,6 +4,7 @@
 
 #include <array>
 #include <chrono>
+#include <deque>
 #include <vector>
 
 namespace battledash {
@@ -83,6 +84,8 @@ inline constexpr std::uint32_t RebalancedSkillsVersion = 30;
 inline constexpr std::uint32_t DashDamageArenaVersion = 31;
 inline constexpr std::uint32_t MobilitySkillsVersion = 32;
 inline constexpr std::uint32_t BombArenaVersion = 33;
+inline constexpr std::uint32_t TimedCombatArenaVersion = 34;
+inline constexpr std::uint32_t SnapshotArenaVersion = 35;
 inline constexpr std::uint32_t CastCooldownMs = 5000;
 inline constexpr std::uint32_t FreezeDurationMs = 3000;
 inline constexpr float FireballSpeed = 450.f;
@@ -158,13 +161,23 @@ struct CombatHit {
     bool blocked() const { return (flags & 4u) != 0; }
 };
 
+struct NetworkDiagnostics {
+    float sendHz = 0.f;
+    float replyHz = 0.f;
+    float roundTripMs = 0.f;
+    float arrivalJitterMs = 0.f;
+    float replyAgeMs = 0.f;
+    std::uint32_t sequenceGaps = 0;
+};
+
 class MatchClient {
 public:
     ~MatchClient();
     bool open(std::string_view ipv4, std::uint16_t port, RoomRole role, std::uint32_t arenaVersion,
         std::uint64_t room = 0, bool ownsRelay = false, SwordSkin swordSkin = SwordSkin::Default);
     void tick(std::uint32_t readyRound = 0, AvatarState local = {}, std::uint32_t jump = 0, std::uint32_t life = 0,
-        std::uint32_t glow = 0, std::uint32_t deathEffect = 0, bool environmentDeath = false);
+        std::uint32_t glow = 0, std::uint32_t deathEffect = 0, bool environmentDeath = false,
+        std::uint32_t poseGeneration = 0);
     void setLobbyReady(bool ready);
     void setLobbyAppearance(CubeAppearance appearance) { m_lobbyAppearance = appearance; }
     void selectLobbySkill(LobbySkill skill);
@@ -195,10 +208,12 @@ public:
     RoomPhase phase() const;
     RoomCloseReason closeReason() const;
     NetworkLink networkFor(SpawnSide side) const;
+    NetworkDiagnostics sampleDiagnostics();
     SpawnSide side() const;
     LobbyState const& lobby() const;
     bool lobbyReadyRequested() const;
     AvatarState const& peer() const;
+    AvatarState renderedPeer() const;
     CubeAppearance peerAppearance() const;
     FighterState const& selfFighter() const;
     FighterState const& peerFighter() const;
@@ -215,6 +230,10 @@ private:
         std::uint32_t sequence = 0;
         Clock::time_point at{};
     };
+    struct RemoteSnapshot {
+        Clock::time_point at;
+        AvatarState avatar;
+    };
 
     void sendDeparture(bool timedOut);
     void closeSocket();
@@ -226,6 +245,12 @@ private:
     std::uint32_t m_arenaVersion = 0;
     std::uint32_t m_sent = 0;
     std::uint32_t m_received = 0;
+    std::uint32_t m_snapshotReceived = 0;
+    std::uint32_t m_lastInputAck = 0;
+    std::uint32_t m_peerPoseGeneration = 0;
+    std::uint32_t m_lastServerTime = 0;
+    Clock::time_point m_serverLocalTime{};
+    std::deque<RemoteSnapshot> m_peerSnapshots;
     RoomRole m_role = RoomRole::Host;
     bool m_ownsRelay = false;
     RoomPhase m_phase = RoomPhase::Connecting;
@@ -265,7 +290,15 @@ private:
     std::uint32_t m_lastLife = 0;
     std::array<SendStamp, 128> m_stamps{};
     Clock::time_point m_nextSend{};
+    bool m_sendImmediately = false;
+    bool m_fastSend = false;
     Clock::time_point m_lastReply{};
+    Clock::time_point m_diagnosticsSince{};
+    std::uint32_t m_diagnosticsSent = 0;
+    std::uint32_t m_diagnosticsReceived = 0;
+    std::uint32_t m_sequenceGaps = 0;
+    float m_replyIntervalMs = 0.f;
+    float m_arrivalJitterMs = 0.f;
     Clock::time_point m_deadline{};
     Clock::duration m_bestRtt = Clock::duration::max();
     float m_rttMs = 0.f;
