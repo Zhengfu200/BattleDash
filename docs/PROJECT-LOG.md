@@ -587,3 +587,4 @@ BattleDash `v0.15.0` 面向 Windows x64、Geometry Dash `2.2091` 和 Geode `6.1.
 - PR #2 已合入 `main`，合并提交为 `c17571b`。GitHub CI 通过，版本日志工作流为启用状态。 [GitHub CI](https://github.com/Zhengfu200/BattleDash/actions/runs/48680687616) · [版本日志工作流](https://github.com/Zhengfu200/BattleDash/actions/workflows/release-log.lock.yml)
 - 首次手动运行已触发，在启动阶段因仓库缺少 `COPILOT_GITHUB_TOKEN` 结束。配置 [Copilot 凭据](release-log/README.md) 后重跑，确认生成正式版日志草稿并检查内容。此次只改 GitHub 配置和文档。 [首次试跑](https://github.com/Zhengfu200/BattleDash/actions/runs/48680741699)
 - 开发者配置凭据后，第二次运行通过启动校验，但 Copilot 的自动选模未找到符合条件的模型。模型目录返回了 GitHub Copilot CLI 支持的 `gpt-6-luna`，因此在工作流中指定该模型并重新生成锁定文件。 [第二次运行](https://github.com/Zhengfu200/BattleDash/actions/runs/48681758234)
+- 指定 `gpt-6-luna` 后已进入推理，Copilot 上游连续返回 HTTP 502，内置重试耗尽。工作流改用同一 Copilot 凭据下的 `claude-haiku-5.5`，并配置使用同一推理接口的 `claude-haiku-4.5` 作为备用。 [第三次运行](https://github.com/Zhengfu200/BattleDash/actions/runs/48682675721)

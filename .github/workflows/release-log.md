@@ -11,7 +11,8 @@ permissions:
   actions: read
 engine:
   id: copilot
-  model: gpt-6-luna
+  model: claude-haiku-5.5
+  fallback-models: [claude-haiku-4.5]
 imports:
   - .github/agents/battledash-release-log.agent.md
 tools:
