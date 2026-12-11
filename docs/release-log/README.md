@@ -8,4 +8,4 @@
 2. 在 **Settings → Actions → General → Workflow permissions** 勾选 **Allow GitHub Actions to create and approve pull requests**，让工作流可用仓库令牌创建草稿 PR。保留默认的只读工作流权限。 [仓库设置](https://github.com/Zhengfu200/BattleDash/settings/actions)
 3. 配置进入 `main` 后，在 **Actions → BattleDash 版本日志 → Run workflow** 手动运行一次，检查本次运行结果及日志 PR。之后工作流每周一北京时间 10:17 检查 GitHub Latest 正式版。已有该版本的日志或开放 PR 时会跳过。
 
-可在仓库的 **Agents** 页面手动选用「BattleDash 版本日志」Agent。定期运行、权限和工具配置见 [工作流源文件](../../.github/workflows/release-log.md)。修改工作流后，用 `gh aw compile release-log --strict --validate` 重新生成对应的 `.lock.yml`。
+可在仓库的 **Agents** 页面手动选用「BattleDash 版本日志」Agent。[定时工作流](../../.github/workflows/release-log.yml) 通过 Copilot CLI 生成日志，再由独立作业提交草稿。比较发布、收集证据和提交日志的逻辑见 [版本日志脚本](../../.github/scripts/release-log.mjs)。

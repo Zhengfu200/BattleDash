@@ -580,7 +580,7 @@ BattleDash `v0.15.0` 面向 Windows x64、Geometry Dash `2.2091` 和 Geode `6.1.
 
 ## 2026-12-11｜配置 BattleDash 版本日志 Agent
 
-- 新增 [Copilot Agent](../.github/agents/battledash-release-log.agent.md) 和 [定期工作流](../.github/workflows/release-log.md)。GitHub 的 Agents 定期自动化限于私有和内部仓库，BattleDash 通过 GitHub Agentic Workflows 在公开仓库运行，每周一北京时间 10:17 检查最新正式版。
+- 新增 [Copilot Agent](../.github/agents/battledash-release-log.agent.md) 和定期工作流。GitHub 的 Agents 定期自动化限于私有和内部仓库，BattleDash 通过 GitHub Actions 在公开仓库运行，每周一北京时间 10:17 检查最新正式版。
 - 每个正式版按标签与前一正式版比较，汇总玩家可见改动、验证、待开发者验收项和最多三条带来源的改进建议。草稿 PR 的改动范围限于 [版本日志目录](release-log/) 内的版本 Markdown 文件。已有日志或同版开放 PR 时跳过。
 - 使用 `gh aw compile release-log --strict --validate` 验证并生成锁定工作流。核对最新正式版为 v0.31.4、上一正式版为 v0.30.0。项目回归 95 项通过，1 项可选原图复核跳过。
 - GitHub CLI 取得 `workflow` 权限后，已将源文件、生成的工作流和依赖锁提交到 [PR #2](https://github.com/Zhengfu200/BattleDash/pull/2)。仓库已允许 Actions 创建 PR，默认令牌权限保持只读。
@@ -588,3 +588,4 @@ BattleDash `v0.15.0` 面向 Windows x64、Geometry Dash `2.2091` 和 Geode `6.1.
 - 首次手动运行已触发，在启动阶段因仓库缺少 `COPILOT_GITHUB_TOKEN` 结束。配置 [Copilot 凭据](release-log/README.md) 后重跑，确认生成正式版日志草稿并检查内容。此次只改 GitHub 配置和文档。 [首次试跑](https://github.com/Zhengfu200/BattleDash/actions/runs/48680741699)
 - 开发者配置凭据后，第二次运行通过启动校验，但 Copilot 的自动选模未找到符合条件的模型。模型目录返回了 GitHub Copilot CLI 支持的 `gpt-6-luna`，因此在工作流中指定该模型并重新生成锁定文件。 [第二次运行](https://github.com/Zhengfu200/BattleDash/actions/runs/48681758234)
 - 指定 `gpt-6-luna` 后已进入推理，Copilot 上游连续返回 HTTP 502，内置重试耗尽。工作流改用同一 Copilot 凭据下的 `claude-haiku-5.5`，并配置使用同一推理接口的 `claude-haiku-4.5` 作为备用。 [第三次运行](https://github.com/Zhengfu200/BattleDash/actions/runs/48682675721)
+- Haiku 运行返回 HTTP 400。独立的 Copilot CLI 调用用相同仓库 Secret 通过，因此改用直接调用 CLI 的 [GitHub Actions 工作流](../.github/workflows/release-log.yml)。生成作业只读仓库，提交作业用仓库令牌创建草稿 PR，写入范围限于当前正式版的日志文件。 [Haiku 试跑](https://github.com/Zhengfu200/BattleDash/actions/runs/48683624089) · [CLI 验证](https://github.com/Zhengfu200/BattleDash/actions/runs/48684199224)
