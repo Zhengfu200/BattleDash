@@ -577,3 +577,10 @@ BattleDash `v0.15.0` 面向 Windows x64、Geometry Dash `2.2091` 和 Geode `6.1.
 - 已将本版代码推送到 `Zhengfu200/BattleDash` 的 `main`。标签 `v0.31.4` 指向发布提交 `dbbc565`。README 和安装与联机说明已更新下载链接与协议说明。 [发布提交](https://github.com/Zhengfu200/BattleDash/commit/dbbc565b0cd7781bcbf6f71a87e6cb42a2f5b315)
 - 本地 Node.js 回归 95 项通过并跳过一项可选原图复核，发布提交的 GitHub CI 通过。Release 已标为 Latest，附件 `battledash.multiplayer.geode` 为 38,185,147 字节。GitHub 附件摘要及重新下载后的 SHA-256 均为 `96699099AB659DEB1968D5D89EAE2143453D5101D10CF93278E8CEFB44799AE6`，与隔离双开使用的构建包一致。 [GitHub CI](https://github.com/Zhengfu200/BattleDash/actions/runs/48542502507) · [GitHub Release](https://github.com/Zhengfu200/BattleDash/releases/tag/v0.31.4)
 - Jetpack 朝向的双端实机结果仍待开发者确认。
+
+## 2026-12-11｜配置 BattleDash 版本日志 Agent
+
+- 新增 [Copilot Agent](../.github/agents/battledash-release-log.agent.md) 和 [定期工作流](../.github/workflows/release-log.md)。GitHub 的 Agents 定期自动化限于私有和内部仓库，BattleDash 通过 GitHub Agentic Workflows 在公开仓库运行，每周一北京时间 10:17 检查最新正式版。
+- 每个正式版按标签与前一正式版比较，汇总玩家可见改动、验证、待开发者验收项和最多三条带来源的改进建议。草稿 PR 的改动范围限于 [版本日志目录](release-log/) 内的版本 Markdown 文件。已有日志或同版开放 PR 时跳过。
+- 使用 `gh aw compile release-log --strict --validate` 验证并生成锁定工作流。核对最新正式版为 v0.31.4、上一正式版为 v0.30.0。项目回归 95 项通过，1 项可选原图复核跳过。
+- 待验收为 [配置 Copilot 凭据和 Actions 的 PR 权限](release-log/README.md)，并验证首次运行能生成日志草稿。此次只改 GitHub 配置和文档，无模组构建或实机验收项。
