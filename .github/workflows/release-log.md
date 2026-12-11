@@ -9,7 +9,9 @@ permissions:
   contents: read
   pull-requests: read
   actions: read
-engine: copilot
+engine:
+  id: copilot
+  model: gpt-6-luna
 imports:
   - .github/agents/battledash-release-log.agent.md
 tools:
