@@ -583,4 +583,5 @@ BattleDash `v0.15.0` 面向 Windows x64、Geometry Dash `2.2091` 和 Geode `6.1.
 - 新增 [Copilot Agent](../.github/agents/battledash-release-log.agent.md) 和 [定期工作流](../.github/workflows/release-log.md)。GitHub 的 Agents 定期自动化限于私有和内部仓库，BattleDash 通过 GitHub Agentic Workflows 在公开仓库运行，每周一北京时间 10:17 检查最新正式版。
 - 每个正式版按标签与前一正式版比较，汇总玩家可见改动、验证、待开发者验收项和最多三条带来源的改进建议。草稿 PR 的改动范围限于 [版本日志目录](release-log/) 内的版本 Markdown 文件。已有日志或同版开放 PR 时跳过。
 - 使用 `gh aw compile release-log --strict --validate` 验证并生成锁定工作流。核对最新正式版为 v0.31.4、上一正式版为 v0.30.0。项目回归 95 项通过，1 项可选原图复核跳过。
-- 待验收为 [配置 Copilot 凭据和 Actions 的 PR 权限](release-log/README.md)，并验证首次运行能生成日志草稿。此次只改 GitHub 配置和文档，无模组构建或实机验收项。
+- GitHub CLI 取得 `workflow` 权限后，已将源文件、生成的工作流和依赖锁提交到 [PR #2](https://github.com/Zhengfu200/BattleDash/pull/2)。仓库已允许 Actions 创建 PR，默认令牌权限保持只读。
+- 待验收为 [配置 Copilot 凭据](release-log/README.md)，合入默认分支后手动运行，验证能生成日志草稿。此次只改 GitHub 配置和文档。
