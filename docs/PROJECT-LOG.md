@@ -591,3 +591,8 @@ BattleDash `v0.15.0` 面向 Windows x64、Geometry Dash `2.2091` 和 Geode `6.1.
 - Haiku 运行返回 HTTP 400。独立的 Copilot CLI 调用用相同仓库 Secret 通过，因此改用直接调用 CLI 的 [GitHub Actions 工作流](../.github/workflows/release-log.yml)。生成作业只读仓库，提交作业用仓库令牌创建草稿 PR，写入范围限于当前正式版的日志文件。 [Haiku 试跑](https://github.com/Zhengfu200/BattleDash/actions/runs/48683624089) · [CLI 验证](https://github.com/Zhengfu200/BattleDash/actions/runs/48684199224)
 - 新工作流的生成、提交作业均通过，GitHub Actions 创建 v0.31.4 [草稿 PR #8](https://github.com/Zhengfu200/BattleDash/pull/8)，只新增 `docs/release-log/v0.31.4.md`。已核对 v0.30.0 比较基线、发布 CI 及待开发者验收项，并修正文中 Jetpack 解锁条件、Arena 91 可选复核与跨协议覆盖。 [端到端试跑](https://github.com/Zhengfu200/BattleDash/actions/runs/48684749341)
 - 同版重跑检测到开放的草稿后跳过提交，未产生重复 PR。仓库 CI 通过，定时工作流在 GitHub 上处于启用状态，每周一北京时间 10:17 运行。首份日志待开发者审阅。 [重复运行验证](https://github.com/Zhengfu200/BattleDash/actions/runs/48685117448) · [GitHub CI](https://github.com/Zhengfu200/BattleDash/actions/runs/48684747862)
+
+## 2026-12-11｜清理 GitHub 分支
+
+- 删除 PR #2 的远程分支 `codex/release-log-agent`（`02347ff`）和 PR #8 的远程分支 `codex/release-log-v0.31.4-48684749341-1`（`3163c6c`）。删除前核对分支端点与 PR 合并时的头提交一致，并确认合并提交 `c17571b`、`48c0333` 均在 `main` 历史中。
+- 保留 `main` 和 `the-new-branch`。v0.31.4 日志已通过 PR #8 纳入 `main`，位于 [版本日志](release-log/v0.31.4.md)。本次清理涉及 GitHub 分支和本日志，无新增实机验收项。
