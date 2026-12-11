@@ -584,4 +584,5 @@ BattleDash `v0.15.0` 面向 Windows x64、Geometry Dash `2.2091` 和 Geode `6.1.
 - 每个正式版按标签与前一正式版比较，汇总玩家可见改动、验证、待开发者验收项和最多三条带来源的改进建议。草稿 PR 的改动范围限于 [版本日志目录](release-log/) 内的版本 Markdown 文件。已有日志或同版开放 PR 时跳过。
 - 使用 `gh aw compile release-log --strict --validate` 验证并生成锁定工作流。核对最新正式版为 v0.31.4、上一正式版为 v0.30.0。项目回归 95 项通过，1 项可选原图复核跳过。
 - GitHub CLI 取得 `workflow` 权限后，已将源文件、生成的工作流和依赖锁提交到 [PR #2](https://github.com/Zhengfu200/BattleDash/pull/2)。仓库已允许 Actions 创建 PR，默认令牌权限保持只读。
-- 待验收为 [配置 Copilot 凭据](release-log/README.md)，合入默认分支后手动运行，验证能生成日志草稿。此次只改 GitHub 配置和文档。
+- PR #2 已合入 `main`，合并提交为 `c17571b`。GitHub CI 通过，版本日志工作流为启用状态。 [GitHub CI](https://github.com/Zhengfu200/BattleDash/actions/runs/48680687616) · [版本日志工作流](https://github.com/Zhengfu200/BattleDash/actions/workflows/release-log.lock.yml)
+- 首次手动运行已触发，在启动阶段因仓库缺少 `COPILOT_GITHUB_TOKEN` 结束。配置 [Copilot 凭据](release-log/README.md) 后重跑，确认生成正式版日志草稿并检查内容。此次只改 GitHub 配置和文档。 [首次试跑](https://github.com/Zhengfu200/BattleDash/actions/runs/48680741699)
